@@ -93,10 +93,21 @@ function hora24(texto) {
 // (medianoche); en ese caso se toma la hora del primer momento del
 // itinerario, en la zona del estado de su dirección.
 function inicioInvitacion(fechaValor, momentos) {
-    const fecha = fechaValor ? new Date(fechaValor) : null;
-    if (!fecha || isNaN(fecha)) return null;
     const conDireccion = momentos.find((m) => m.address?.state || m.address?.estado);
     const zona = zonaDe({ address: { state: conDireccion?.address?.state ?? conDireccion?.address?.estado } });
+    // "2027-03-20T00:00:00" (sin Z ni desfase) es hora de pared: antes se leía
+    // como UTC y en México caía el día anterior (Wallet enseñaba 19 MAR).
+    // Lo mismo con "…T00:00:00.000Z": la página (events `eventDateYMD`) toma
+    // solo el día. Una hora distinta de medianoche con Z sí es un instante real.
+    const pared = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?)?(Z|[+-]00:?00)?$/.exec(String(fechaValor ?? '').trim());
+    if (pared && !(pared[6] && `${pared[4] ?? '00'}${pared[5] ?? '00'}` !== '0000')) {
+        const [, y, mo, d, hh = '00', mm = '00'] = pared;
+        const esMedianoche = hh === '00' && mm === '00';
+        const hora = (esMedianoche ? hora24(momentos.find((m) => hora24(m.time))?.time) : null) || `${hh}:${mm}`;
+        return instanteDePared(`${y}-${mo}-${d} ${hora}`, zona);
+    }
+    const fecha = fechaValor ? new Date(fechaValor) : null;
+    if (!fecha || isNaN(fecha)) return null;
     const partes = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
         timeZone: zona, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
     }).formatToParts(fecha).map((p) => [p.type, p.value]));
@@ -121,7 +132,10 @@ function momentosPdf(lista) {
             time: String(m?.hora ?? '').trim() || null,
             direccionTexto: direccion,
             address: direccion || url ? { url: url || null } : null,
-            principal: m?.principal === true && Boolean(direccion),
+            // Solo con link de Maps también es un lugar (su nombre y
+            // coordenadas salen del link).
+            soloLink: !direccion && Boolean(url),
+            principal: m?.principal === true && Boolean(direccion || url),
         };
     });
 }
@@ -196,7 +210,7 @@ async function completar(base, { fila, eventoFecha, lugares, itinerario, linkInv
     for (const l of lugares.slice(0, 10)) conLink.push({ ...l, maps: await lugarDeLink(l.url) });
 
     conLink.forEach((l, i) => {
-        const texto = l.maps?.nombre ? `${l.maps.nombre}\n${l.direccion}` : l.direccion;
+        const texto = [l.maps?.nombre, l.direccion].filter(Boolean).join('\n') || 'Ver ubicación';
         backFields.push({
             key: `lugar${i}`,
             label: [l.nombre, l.hora].filter(Boolean).join(' · ') || 'Lugar',
@@ -280,14 +294,17 @@ async function datosPaseInvitacion(invitationId, guestId) {
     const lugares = [];
     for (const m of momentos) {
         const direccion = m.direccionTexto ?? textoDireccion(m.address);
-        if (!direccion) continue;
+        // Un momento del PDF con solo link de Maps: la clave es el link y el
+        // texto lo pone el nombre del lugar que trae el link.
+        if (!direccion && !m.soloLink) continue;
+        const clave = direccion || m.address.url;
         // Misma dirección en dos momentos: va una vez (con la marca de principal si alguno la tiene).
-        if (vistos.has(direccion)) {
-            if (m.principal === true) lugares.find((l) => l.direccion === direccion).principal = true;
+        if (vistos.has(clave)) {
+            if (m.principal === true) lugares.find((l) => l.clave === clave).principal = true;
             continue;
         }
-        vistos.add(direccion);
-        lugares.push({ nombre: m.name || null, hora: m.time || null, direccion, url: m.address?.url || null, principal: m.principal === true, region: regionDe(m.address) });
+        vistos.add(clave);
+        lugares.push({ clave, nombre: m.name || null, hora: m.time || null, direccion, url: m.address?.url || null, principal: m.principal === true, region: regionDe(m.address) });
     }
     const itinerario = momentos.filter((m) => m.name).map((m) => [m.time, m.name].filter(Boolean).join('  '));
 
