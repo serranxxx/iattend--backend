@@ -95,11 +95,16 @@ const misVentas = async (req, res = response) => {
     const vendedorId = req.vendedorId;
 
     try {
-        const { data: ventas, error } = await supabase
+        // Sin la migración 2026-12-01_ventas_por_enviar (columna por_enviar)
+        // se lee como antes (42703 = columna inexistente).
+        const consulta = (campos) => supabase
             .from('ventas')
-            .select('id, plan, precio_acordado, descuento_pct, comision_monto, fecha_venta, created_at, invitations ( owners, label, name )')
+            .select(campos)
             .eq('vendedor_id', vendedorId)
             .order('fecha_venta', { ascending: false });
+        const CAMPOS = 'id, plan, precio_acordado, descuento_pct, comision_monto, fecha_venta, created_at, notas, invitations ( owners, label, name )';
+        let { data: ventas, error } = await consulta(`${CAMPOS}, por_enviar`);
+        if (error?.code === '42703') ({ data: ventas, error } = await consulta(CAMPOS));
 
         if (error) {
             return res.status(500).json({ ok: false, msg: error.message });
@@ -126,9 +131,11 @@ const misVentas = async (req, res = response) => {
 
         const result = (ventas || []).map(v => {
             const owners = v.invitations?.owners;
+            // Por enviar (sin invitación): el nombre que le puso el vendedor.
+            const nombrePorEnviar = v.por_enviar === true ? String(v.notas || '').split(' · Precio personalizado')[0] || null : null;
             const evento = Array.isArray(owners) && owners.length
                 ? owners.join(' & ')
-                : (v.invitations?.name || v.invitations?.label || '');
+                : (v.invitations?.name || v.invitations?.label || nombrePorEnviar || '');
             const saldo = saldosByVentaId[v.id] || {};
 
             return {
@@ -142,6 +149,12 @@ const misVentas = async (req, res = response) => {
                 saldo_pendiente: saldo.saldo_pendiente ?? v.precio_acordado,
                 estado_pago: saldo.estado_pago ?? 'sin_pago',
                 fecha_venta: v.fecha_venta || v.created_at || null,
+                // Venta "para enviar después" (sin evento ni cliente todavía):
+                // /sales la lista en "Por enviar" para llenarla y mandarla.
+                por_enviar: v.por_enviar === true,
+                // Nombre que le puso el vendedor al crearla (ventas.notas, sin
+                // la marca de precio personalizado).
+                nombre: nombrePorEnviar,
             };
         });
 

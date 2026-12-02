@@ -171,8 +171,139 @@ const asignarPlanner = async (req, res = response) => {
     }
 };
 
+// Editar la información de una invitación desde Admin → Eventos ("Editar
+// información"). Solo toca las columnas de esta lista (nunca `data`, que va por
+// publish_invitation, ni `id` / `user_id`); valida tipos y el rol del planner.
+// `perfil.full_name` actualiza el nombre del dueño en `profiles`.
+const PLANES = ['free', 'paperless', 'lite', 'pro'];
+const ACCESOS = ['open', 'closed'];
+const ETIQUETAS = ['wedding', 'xv', 'bap', 'kids', 'event', 'party'];
+
+const CAMPOS = {
+    name: 'texto',
+    user_email: 'texto',
+    phone_number: 'texto',
+    owners: 'lista',
+    tags: 'lista',
+    type: ACCESOS,
+    plan: PLANES,
+    label: ETIQUETAS,
+    payment_type: 'texto',
+    credits: 'numero',
+    credits_included: 'entero',
+    side_events_included: 'entero',
+    tickets: 'entero',
+    storage_limit_mb: 'entero',
+    photo_wall_included: 'bool',
+    active: 'bool',
+    started: 'bool',
+    is_test: 'bool',
+    event_date: 'fecha',
+    rsvp_deadline: 'fecha',
+    planner_id: 'uuid',
+};
+
+const limpiarCampo = (campo, valor) => {
+    const regla = CAMPOS[campo];
+    if (valor === null || valor === '') {
+        if (regla === 'bool' || regla === 'lista') return { error: `${campo} no puede ir vacío` };
+        return { valor: null };
+    }
+    if (Array.isArray(regla)) {
+        return regla.includes(valor) ? { valor } : { error: `${campo} no es válido` };
+    }
+    switch (regla) {
+        case 'texto': return { valor: String(valor).trim() || null };
+        case 'lista':
+            if (!Array.isArray(valor)) return { error: `${campo} debe ser una lista` };
+            return { valor: valor.map(v => String(v).trim()).filter(Boolean) };
+        case 'numero':
+        case 'entero': {
+            const n = Number(valor);
+            if (!Number.isFinite(n) || n < 0) return { error: `${campo} debe ser un número positivo` };
+            return { valor: regla === 'entero' ? Math.round(n) : n };
+        }
+        case 'bool':
+            if (typeof valor !== 'boolean') return { error: `${campo} debe ser verdadero o falso` };
+            return { valor };
+        case 'fecha':
+            if (Number.isNaN(Date.parse(valor))) return { error: `${campo} no es una fecha válida` };
+            return { valor };
+        case 'uuid':
+            return /^[0-9a-f-]{36}$/i.test(valor) ? { valor } : { error: `${campo} no es válido` };
+        default:
+            return { error: `${campo} no se puede editar` };
+    }
+};
+
+const editarInvitacion = async (req, res = response) => {
+    const { invitation_id } = req.params;
+    const body = req.body || {};
+    const cambios = {};
+
+    for (const campo of Object.keys(body)) {
+        if (campo === 'perfil') continue;
+        if (!(campo in CAMPOS)) {
+            return res.status(400).json({ ok: false, msg: `${campo} no se puede editar` });
+        }
+        const { valor, error } = limpiarCampo(campo, body[campo]);
+        if (error) return res.status(400).json({ ok: false, msg: error });
+        cambios[campo] = valor;
+    }
+
+    try {
+        if (cambios.planner_id) {
+            const { data: planner, error: plannerError } = await supabase
+                .from('profiles')
+                .select('user_id')
+                .eq('user_id', cambios.planner_id)
+                .in('role', ROLES_PLANNER)
+                .maybeSingle();
+            if (plannerError) return res.status(500).json({ ok: false, msg: plannerError.message });
+            if (!planner) return res.status(400).json({ ok: false, msg: 'Ese usuario no tiene rol de planner' });
+        }
+
+        let invitation = null;
+        if (Object.keys(cambios).length) {
+            const { data, error } = await supabase
+                .from('invitations')
+                .update(cambios)
+                .eq('id', invitation_id)
+                .select('*')
+                .maybeSingle();
+            if (error) return res.status(500).json({ ok: false, msg: error.message });
+            if (!data) return res.status(404).json({ ok: false, msg: 'Invitación no encontrada' });
+            invitation = data;
+        } else {
+            const { data, error } = await supabase
+                .from('invitations')
+                .select('*')
+                .eq('id', invitation_id)
+                .maybeSingle();
+            if (error) return res.status(500).json({ ok: false, msg: error.message });
+            if (!data) return res.status(404).json({ ok: false, msg: 'Invitación no encontrada' });
+            invitation = data;
+        }
+
+        // Nombre del dueño de la cuenta (profiles.full_name).
+        const nombre = body.perfil?.full_name;
+        if (typeof nombre === 'string' && invitation.user_id) {
+            const { error } = await supabase
+                .from('profiles')
+                .update({ full_name: nombre.trim() || null })
+                .eq('user_id', invitation.user_id);
+            if (error) return res.status(500).json({ ok: false, msg: error.message });
+        }
+
+        return res.status(200).json({ ok: true, invitation });
+    } catch (error) {
+        return res.status(500).json({ ok: false, msg: error.message || 'Internal Server Error' });
+    }
+};
+
 module.exports = {
     listarInvitaciones,
     obtenerInvitacionData,
     asignarPlanner,
+    editarInvitacion,
 }

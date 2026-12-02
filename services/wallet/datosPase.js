@@ -21,7 +21,8 @@ const { lugarDeLink } = require('./geocodificar');
     evento" (semantics.venueName / venueLocation): el que el organizador
     marcó como principal en el itinerario (`principal: true`, iattend-vite
     lugarPrincipal.js); sin marca, el ÚLTIMO con dirección, donde
-    normalmente se escanea el pase.
+    normalmente se escanea el pase. En una invitación en PDF los momentos
+    salen de `wallet.momentos` (vite reglasMomentosPase.js), no del itinerario.
   · Coordenadas y nombre del lugar: del link de Google Maps de cada
     dirección (geocodificar.js); sin link útil, el lugar va sin coordenadas.
 */
@@ -103,6 +104,26 @@ function inicioInvitacion(fechaValor, momentos) {
     const hora = esMedianoche ? hora24(momentos.find((m) => hora24(m.time))?.time) : null;
     if (!hora) return fecha.toISOString();
     return instanteDePared(`${partes.year}-${partes.month}-${partes.day} ${hora}`, zona);
+}
+
+// Momentos del pase de una invitación en PDF (vite → Pase digital,
+// reglasMomentosPase.js: [{ nombre, hora, direccion, url, principal }]) con la forma
+// de un momento del itinerario. La dirección es un solo texto (sin estado:
+// la zona es la de CDMX y sin región); `principal` = uno solo, sin marca el
+// último con dirección (misma regla).
+function momentosPdf(lista) {
+    if (!Array.isArray(lista)) return [];
+    return lista.map((m) => {
+        const direccion = String(m?.direccion ?? '').trim();
+        const url = String(m?.url ?? '').trim();
+        return {
+            name: String(m?.nombre ?? '').trim() || null,
+            time: String(m?.hora ?? '').trim() || null,
+            direccionTexto: direccion,
+            address: direccion || url ? { url: url || null } : null,
+            principal: m?.principal === true && Boolean(direccion),
+        };
+    });
 }
 
 // "Chihuahua, Chihuahua": ciudad y estado del lugar (semantics.venueRegionName).
@@ -247,14 +268,18 @@ async function datosPaseInvitacion(invitationId, guestId) {
     }
 
     const fechaValor = d.cover?.date?.value;
-    const momentos = d.itinerary?.active === false ? [] : (d.itinerary?.object ?? []);
+    // Invitación en PDF: no usa el itinerario del diseño de I attend; sus
+    // momentos son la lista del panel Pase digital (`wallet.momentos`).
+    const momentos = d.formato === 'pdf'
+        ? momentosPdf(d.wallet?.momentos)
+        : (d.itinerary?.active === false ? [] : (d.itinerary?.object ?? []));
     const eventoFecha = inicioInvitacion(fechaValor, momentos);
     const fila = await asegurarPase({ kind: 'invitacion', invitationId, guestId: guest.id, eventoFecha });
 
     const vistos = new Set();
     const lugares = [];
     for (const m of momentos) {
-        const direccion = textoDireccion(m.address);
+        const direccion = m.direccionTexto ?? textoDireccion(m.address);
         if (!direccion) continue;
         // Misma dirección en dos momentos: va una vez (con la marca de principal si alguno la tiene).
         if (vistos.has(direccion)) {
@@ -273,7 +298,7 @@ async function datosPaseInvitacion(invitationId, guestId) {
         // los de la portada.
         eventName: String(d.wallet?.title ?? '').trim() || d.cover?.title?.text?.value || 'Evento',
         eventDate: fechaValor,
-        eventTime: momentos[0]?.time ?? '',
+        eventTime: (d.formato === 'pdf' ? momentos.find((m) => m.time)?.time : momentos[0]?.time) ?? '',
         tableNumber,
         // Invitación en PDF (data.formato === 'pdf'): sin foto propia del pase,
         // la primera página del PDF (no la portada del diseño de I attend).
