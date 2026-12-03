@@ -21,10 +21,17 @@ function leerLugar(url) {
     const lat = /!3d(-?\d+(?:\.\d+)?)/.exec(url)?.[1] ?? /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(url)?.[1];
     const lng = /!4d(-?\d+(?:\.\d+)?)/.exec(url)?.[1] ?? /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(url)?.[2];
     const nombre = /\/maps\/place\/([^/@]+)/.exec(url)?.[1];
+    // Links compartidos desde el iPhone (?g_st=ic): redirigen a
+    // maps.google.com/?q=<lugar, dirección> SIN coordenadas. Se guarda el
+    // texto completo ("Gran María Social Center, Av. … 82112 Mazatlán, Sin."):
+    // datosPase lo usa como nombre del lugar y para que Wallet lo busque.
+    let q = null;
+    try { q = new URL(url).searchParams.get('q'); } catch { /* URL rara */ }
+    const deQ = q && !/^-?\d+(\.\d+)?,\s*-?\d+(\.\d+)?$/.test(q.trim()) ? q.trim() : null;
     return {
         lat: lat != null ? Number(lat) : null,
         lng: lng != null ? Number(lng) : null,
-        nombre: nombre ? decodeURIComponent(nombre.replace(/\+/g, ' ')).trim() : null,
+        nombre: nombre ? decodeURIComponent(nombre.replace(/\+/g, ' ')).trim() : deQ,
     };
 }
 
@@ -47,19 +54,25 @@ async function resolverLink(url) {
 
 const esGoogleMaps = (url) => /^https?:\/\/(maps\.app\.goo\.gl|goo\.gl\/maps|(www\.)?google\.[a-z.]+\/maps|maps\.google\.[a-z.]+)/i.test(url || '');
 
-// { lat, lng, nombre } o null.
+const conDatos = (l) => Boolean(l && (l.lat != null || l.nombre));
+
+// { lat, lng, nombre } (puede venir sin coordenadas, solo con el nombre /
+// dirección del lugar) o null.
 async function lugarDeLink(url) {
     if (!esGoogleMaps(url)) return null;
     const clave = url.trim();
-    const { data: guardado, error } = await supabase.from('wallet_geocodes').select('lat, lng, nombre').eq('clave', clave).maybeSingle();
-    if (!error && guardado) return guardado.lat != null ? guardado : null;
+    const { data: guardado, error } = await supabase.from('wallet_geocodes').select('lat, lng, nombre, created_at').eq('clave', clave).maybeSingle();
+    // Un link guardado sin nada (antes no se leía el `q` de los links del
+    // iPhone) se vuelve a resolver si ya tiene más de 6 h.
+    const vacioViejo = guardado && !conDatos(guardado) && Date.now() - new Date(guardado.created_at).getTime() > 6 * 3600 * 1000;
+    if (!error && guardado && !vacioViejo) return conDatos(guardado) ? { lat: guardado.lat, lng: guardado.lng, nombre: guardado.nombre } : null;
 
     const lugar = await resolverLink(clave);
     if (lugar === undefined) return null;
     if (!error) {
-        await supabase.from('wallet_geocodes').upsert({ clave, lat: lugar.lat, lng: lugar.lng, nombre: lugar.nombre });
+        await supabase.from('wallet_geocodes').upsert({ clave, lat: lugar.lat, lng: lugar.lng, nombre: lugar.nombre, created_at: new Date().toISOString() });
     }
-    return lugar.lat != null ? lugar : null;
+    return conDatos(lugar) ? lugar : null;
 }
 
 module.exports = { lugarDeLink };

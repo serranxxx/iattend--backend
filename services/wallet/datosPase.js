@@ -197,6 +197,24 @@ async function asegurarPase({ kind, invitationId, sideEventId, guestId, eventoFe
 
 // Lo común de los dos tipos: actualizaciones, reverso, fechas y lugares.
 // `fines` (opcional, alineada con `fechas`): instante ISO de la hora de fin de
+// "Gran María Social Center, Av. Ernesto Coppel 4452, Cerritos, 82112 Mazatlán, Sin."
+// → "Gran María Social Center" y la ciudad ("Mazatlán").
+const nombreCorto = (n) => (n ? String(n).split(',')[0].trim() : '');
+const ciudadDe = (n) => /\b\d{5}\s+([^,]+)/.exec(String(n || ''))?.[1]?.trim() || null;
+
+// Lugar para que Wallet lo encuentre en Mapas sin coordenadas: el nombre del
+// link (o la dirección escrita) y su ciudad. '' si no hay ningún lugar.
+function etiquetaDeLugar(l) {
+    if (!l) return '';
+    const deLink = l.maps?.nombre;
+    if (deLink) {
+        const corto = nombreCorto(deLink);
+        const ciudad = ciudadDe(deLink) || (l.region || '').split(',')[0].trim() || null;
+        return [corto, ciudad && !corto.includes(ciudad) ? ciudad : null].filter(Boolean).join(', ');
+    }
+    return l.direccion || '';
+}
+
 // cada fecha (side event / Pop con `body.ends`), o null.
 async function completar(base, { fila, eventoFecha, lugares, itinerario, linkInvitacion, grupo, fechas, fines }) {
     const conServicio = Boolean(URL_SERVICIO && fila);
@@ -215,7 +233,10 @@ async function completar(base, { fila, eventoFecha, lugares, itinerario, linkInv
     for (const l of lugares.slice(0, 10)) conLink.push({ ...l, maps: await lugarDeLink(l.url) });
 
     conLink.forEach((l, i) => {
-        const texto = [l.maps?.nombre, l.direccion].filter(Boolean).join('\n') || 'Ver ubicación';
+        // El nombre del link puede ser ya "lugar, dirección" (links del iPhone):
+        // no se repite la dirección si viene adentro.
+        const texto = [l.maps?.nombre, l.direccion && !(l.maps?.nombre || '').includes(l.direccion) ? l.direccion : null]
+            .filter(Boolean).join('\n') || 'Ver ubicación';
         backFields.push({
             key: `lugar${i}`,
             label: [l.nombre, l.hora].filter(Boolean).join(' · ') || 'Lugar',
@@ -234,6 +255,18 @@ async function completar(base, { fila, eventoFecha, lugares, itinerario, linkInv
     const conCoordenadas = conLink.filter((l) => l.maps?.lat != null);
     const principal = conLink.find((l) => l.principal) ?? conLink[conLink.length - 1];
 
+    // Sin coordenadas, Wallet busca en Mapas el texto de semantics.venueName
+    // (que en el diseño nuevo es el nombre del invitado, `textoPie`): un
+    // invitado "Prueba" salía en Puebla. Entonces ahí va el lugar de verdad
+    // ("Gran María Social Center, Mazatlán") y, si no hay lugar, nada.
+    let textoPie = base.textoPie;
+    let venueSinCoordenadas = false;
+    if (base.textoPie && !(principal?.maps?.lat != null)) {
+        const etiqueta = etiquetaDeLugar(principal);
+        textoPie = etiqueta || undefined;
+        venueSinCoordenadas = !etiqueta;
+    }
+
     const inicios = (fechas?.length ? fechas : [eventoFecha]).filter(Boolean);
     // Con hora de fin, el pase es relevante hasta una hora después de ella.
     const relevantDates = inicios.map((f, i) => ({
@@ -245,6 +278,7 @@ async function completar(base, { fila, eventoFecha, lugares, itinerario, linkInv
 
     return {
         ...base,
+        textoPie,
         ...(fila ? { serialNumber: fila.serial_number } : {}),
         ...(conServicio ? { webServiceURL: URL_SERVICIO, authenticationToken: fila.auth_token } : {}),
         groupingIdentifier: grupo,
@@ -259,7 +293,7 @@ async function completar(base, { fila, eventoFecha, lugares, itinerario, linkInv
         ...(ultimo ? { expirationDate: new Date(ultimo + 48 * HORA).toISOString() } : {}),
         ...(eventoFecha ? { eventStartDate: eventoFecha } : {}),
         ...(finEvento ? { eventEndDate: finEvento } : {}),
-        ...(principal ? { venue: { name: principal.maps?.nombre || principal.nombre || principal.direccion, latitude: principal.maps?.lat, longitude: principal.maps?.lng, region: principal.region || undefined } } : {}),
+        ...(principal && !venueSinCoordenadas ? { venue: { name: nombreCorto(principal.maps?.nombre) || principal.nombre || principal.direccion, latitude: principal.maps?.lat, longitude: principal.maps?.lng, region: principal.region || undefined } } : {}),
     };
 }
 
