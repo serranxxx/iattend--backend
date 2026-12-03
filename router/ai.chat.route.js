@@ -19,6 +19,7 @@ const { validarAccesoInvitacion } = require('../middlewares/validar-acceso-invit
 const { crearLimite, ipDe } = require('../helpers/limiteMemoria')
 const { planIncluyeLia } = require('../config/plans')
 const { BLOQUE_TOOL, resolverBloque, bloqueComoTexto, bloquesAutomaticos, MAX_BLOQUES_POR_RESPUESTA } = require('../models/lia.bloques')
+const { conDatosPdf } = require('../helpers/detallesPdf')
 const { buildSystemPrompt, buildGuestSystemPrompt, tipoDeEvento, idiomaDe, diaDeCalendario, diasEntre, hoyEnMexico, fechaLarga, horaDePared } = require('../models/lia.prompt')
 
 // Los prompts (organizador e invitados) viven en models/lia.prompt.js.
@@ -307,7 +308,9 @@ const executeTool = async (toolName, toolInput, invitationId) => {
       case 'get_event_details': {
         ;({ data, error } = await supabase.rpc('get_event_details', { p_invitation_id: invitationId }))
         if (error) throw error
-        return data
+        // Invitación en PDF: itinerario, familia, regalos, hospedaje, avisos y
+        // frase salen de lo que se capturó para el PDF (helpers/detallesPdf.js).
+        return conDatosPdf(invitationId, data)
       }
       case 'get_guests_by_status': {
         ;({ data, error } = await supabase.rpc('get_guests_by_status', {
@@ -1356,8 +1359,10 @@ const detallesCache = new Map()
 const detallesDelEvento = async (invitationId) => {
   const guardado = detallesCache.get(invitationId)
   if (guardado && Date.now() - guardado.at < DETALLES_CACHE_MS) return guardado.data
-  const { data, error } = await supabase.rpc('get_event_details', { p_invitation_id: invitationId })
+  const { data: crudos, error } = await supabase.rpc('get_event_details', { p_invitation_id: invitationId })
   if (error) throw error
+  // Invitación en PDF: lo que se capturó para el PDF (helpers/detallesPdf.js).
+  const data = await conDatosPdf(invitationId, crudos)
   detallesCache.set(invitationId, { data, at: Date.now() })
   if (detallesCache.size > 500) detallesCache.delete(detallesCache.keys().next().value)
   return data

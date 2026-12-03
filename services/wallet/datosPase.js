@@ -89,12 +89,17 @@ function hora24(texto) {
     return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
 }
 
+// Zonas que se pueden elegir para una invitación en PDF (wallet.zona; misma
+// lista en vite reglasMomentosPase.js → ZONAS_PASE).
+const ZONAS_PDF = ['America/Mexico_City', 'America/Mazatlan', 'America/Hermosillo', 'America/Tijuana', 'America/Cancun'];
+
 // Inicio de una invitación: la fecha de la portada suele venir sin hora
 // (medianoche); en ese caso se toma la hora del primer momento del
-// itinerario, en la zona del estado de su dirección.
-function inicioInvitacion(fechaValor, momentos) {
+// itinerario, en la zona del estado de su dirección o `zonaForzada` (la que
+// eligió el organizador de una invitación en PDF: sus momentos no tienen estado).
+function inicioInvitacion(fechaValor, momentos, zonaForzada = null) {
     const conDireccion = momentos.find((m) => m.address?.state || m.address?.estado);
-    const zona = zonaDe({ address: { state: conDireccion?.address?.state ?? conDireccion?.address?.estado } });
+    const zona = zonaForzada || zonaDe({ address: { state: conDireccion?.address?.state ?? conDireccion?.address?.estado } });
     // "2027-03-20T00:00:00" (sin Z ni desfase) es hora de pared: antes se leía
     // como UTC y en México caía el día anterior (Wallet enseñaba 19 MAR).
     // Lo mismo con "…T00:00:00.000Z": la página (events `eventDateYMD`) toma
@@ -287,7 +292,9 @@ async function datosPaseInvitacion(invitationId, guestId) {
     const momentos = d.formato === 'pdf'
         ? momentosPdf(d.wallet?.momentos)
         : (d.itinerary?.active === false ? [] : (d.itinerary?.object ?? []));
-    const eventoFecha = inicioInvitacion(fechaValor, momentos);
+    // PDF: la zona que eligió el organizador (vite → Pase digital → Zona horaria).
+    const zonaPdf = d.formato === 'pdf' && ZONAS_PDF.includes(d.wallet?.zona) ? d.wallet.zona : null;
+    const eventoFecha = inicioInvitacion(fechaValor, momentos, zonaPdf);
     const fila = await asegurarPase({ kind: 'invitacion', invitationId, guestId: guest.id, eventoFecha });
 
     const vistos = new Set();

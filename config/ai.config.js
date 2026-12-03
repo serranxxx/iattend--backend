@@ -8,7 +8,9 @@ const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY?.trim() });
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY?.trim());
 
 const MODELS = {
-    anthropic: 'claude-sonnet-4-5',
+    // claude-sonnet-4-5 se retiró el 2026-11-30 (Lia fallaba con 404). Sonnet 4.6
+    // se usa igual (acepta tool_choice forzado, mismo precio).
+    anthropic: 'claude-sonnet-4-6',
     haiku: 'claude-haiku-4-5',
     openai: 'gpt-4o-mini',
     gemini: 'gemini-2.5-flash',

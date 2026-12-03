@@ -111,6 +111,8 @@ app.use('/api/auth', require('./router/auth'));
 app.use('/api/ai/credits', require('./router/ai.credits.route'));
 app.use('/api/storage', require('./router/storage.route'));
 app.use('/api/ai/write', require('./router/ai.write.route'));
+// Lia lee la invitación en PDF y saca sus datos (vite → Información del evento).
+app.use('/api/ai/pdf-info', require('./router/ai.pdf.route'));
 app.use('/api/ai', require('./router/ai.chat.route'));
 app.use('/api/mail', require('./router/mailer'));
 app.use('/api/whats', require('./router/whatsapp'));
