@@ -7,15 +7,14 @@ const stripe = Stripe(process.env.STRIPE_SECRET_KEY);
 // Beneficios de un planner (tabla planner_benefits, migración
 // 2026-10-10b_planner_benefits.sql). Sin fila = sin beneficios.
 async function beneficiosDe(plannerId) {
-    if (!plannerId) return { free_events: 0, free_flash_events: 0, discount_pct: 0 };
+    if (!plannerId) return { free_events: 0, discount_pct: 0 };
     const { data } = await supabase
         .from('planner_benefits')
-        .select('free_events, free_flash_events, discount_pct')
+        .select('free_events, discount_pct')
         .eq('planner_id', plannerId)
         .maybeSingle();
     return {
         free_events: data?.free_events ?? 0,
-        free_flash_events: data?.free_flash_events ?? 0,
         discount_pct: data?.discount_pct ?? 0,
     };
 }

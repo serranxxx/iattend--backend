@@ -13,23 +13,19 @@ WhatsApp/email, generación de Apple Wallet passes, y el agente de IA **Lia**
 - Lenguaje: JavaScript (CommonJS, sin TypeScript)
 - Estilos: no aplica (backend puro, sin vistas)
 - Librería de UI base: no aplica
-- Bases de datos: Supabase/Postgres para prácticamente todo (invitaciones,
-  invitados, Lia, WhatsApp, storage), más MongoDB vía Mongoose (`DB_CNN`)
-  sobreviviendo únicamente para el login legacy (`/api/auth`, ver gotchas)
+- Bases de datos: Supabase/Postgres para todo (invitaciones, invitados, Lia,
+  WhatsApp, storage). MongoDB se retiró por completo en 2026-12 (ver gotchas)
 - IA: `@anthropic-ai/sdk` (Codex Sonnet 4.5, modelo principal de Lia),
   `openai` y `@google/generative-ai` (Gemini, usado como clasificador de
   intent barato en el orquestador)
 - Pagos: `stripe`
 - Mensajería: WhatsApp Cloud API vía `axios`, email vía `nodemailer`
 - Apple Wallet: `passkit-generator`
-- Otras dependencias clave: `jsonwebtoken` + `bcryptjs` (auth propia, no
-  Supabase Auth, para el login legacy), `multer` (upload de fotos), `nocache`
+- Otras dependencias clave: `jsonwebtoken` (solo el token de vendedores,
+  header `vendor-token`), `multer` (upload de fotos), `nocache`
 
 ## Cómo se conecta con el resto de I attend
-- **iattend.site / iattend.events**: consumen esta API por HTTP. El login
-  legacy (`/api/auth`) sigue en uso real desde `iattend-vite` (Login, alta de
-  usuario en Admin, modal de auth en PreviewMood/Checkout) vía JWT en el
-  header `token` (no `Authorization: Bearer`); las rutas basadas en Supabase
+- **iattend.site / iattend.events**: consumen esta API por HTTP. Las rutas
   (`/api/invitation`, `/api/ai`, `/api/guests`, `/api/photos`… según el caso)
   se identifican por `invitation_id`/`guest_id` sin pasar por ese JWT.
 - **Supabase**: conexión directa vía `config/supabase.js` con la
@@ -37,15 +33,10 @@ WhatsApp/email, generación de Apple Wallet passes, y el agente de IA **Lia**
   autorización para esas tablas). Toca `invitations`, `guests`,
   `ai_conversations`, `ai_agent_logs`, `ai_pending_actions`, `checkout_queue`,
   `side_events`, `invitation_message_dispatches`,
-  `whatsapp_freetext_dispatches`, y el bucket de Storage `media`. Además
+  `whatsapp_freetext_dispatches` (la media entrante de WhatsApp no se guarda:
+  queda solo su `media_id`). Además
   llama RPCs de lectura, escritura y billing (catálogo completo en la sección
   **Lia AI — detalle del agente** al final de este archivo).
-- **MongoDB**: conexión directa vía Mongoose (`database/config.js`),
-  independiente de Supabase. Solo queda el modelo `user` (`models/user.js`),
-  usado por `controllers/auth.js` para el login/registro legacy — todo lo
-  demás que corría sobre Mongo (invitaciones, invitados, tags, rsvp del
-  producto "Lovelink") se eliminó por no tener consumidores reales en los
-  frontends actuales.
 - **Stripe**: integración directa (no vía un servicio intermedio). El backend
   crea Checkout Sessions y también escucha el webhook de Stripe
   (`/api/payment/webhook`) para acreditar créditos/planes.
@@ -59,10 +50,9 @@ config/             clientes de servicios externos (Supabase, IA, Stripe product
 controllers/        lógica de negocio por dominio (auth, invitation, payment,
                     whatsapp, wallet, mailer)
   templates/         plantillas de email (HTML armado en JS)
-database/           conexión a MongoDB (config.js) — solo para /api/auth
 helpers/            utilidades transversales (jwt.js)
-middlewares/         validar-jwt.js — único middleware de auth
-models/             user.js (Mongoose, login legacy) + módulos del agente Lia
+middlewares/         validación de sesión de Supabase, admin, planner, vendedor…
+models/             módulos del agente Lia
                     (ai.orchestrator.js, sonnet.stream.loop.js)
 router/             definición de rutas Express, una por dominio
 services/wallet/     generación de Apple Wallet passes (walletService.js)
@@ -74,9 +64,8 @@ index.js            registro de middlewares, CORS, montaje de rutas, arranque
 - Cada dominio sigue el patrón `router/*.js` (solo rutas + middleware) →
   `controllers/*.js` (lógica). Excepción: `controllers/payment.js` se exporta
   a sí mismo como router y se monta directo en `index.js`.
-- El JWT propio (no Supabase Auth) se manda en el header literal `token`, se
-  firma con `SECRET_JWT_SEED`, expira en 8h, y solo lleva `{ uid, name }`.
-  `validarJWT` es el único middleware que lo valida.
+- La sesión es la de Supabase (`Authorization: Bearer`). El único JWT propio
+  que queda es el de vendedores (header `vendor-token`, `SECRET_JWT_SEED`).
 - Todo lo que toca Supabase pasa por RPCs para las operaciones de escritura
   (nunca `update`/`insert` directo desde el agente de Lia). Las acciones que
   modifican datos desde Lia requieren confirmación explícita del usuario vía
@@ -107,15 +96,15 @@ index.js            registro de middlewares, CORS, montaje de rutas, arranque
 ## Endpoints principales de la API
 | Prefijo | Router | Qué hace |
 |---|---|---|
-| `/api/auth` | `router/auth.js` | login/registro legacy (Mongo + bcrypt) — sigue en uso real desde `iattend-vite`; algunas rutas también tocan `profiles` en Supabase |
+| `/api/auth` | `router/auth.js` | solo `create-user` (alta por correo en Supabase Auth + `profiles` + evento free) y `ensure-account` (Google/Apple). Las rutas Mongo (`login`, `new-user`, `edit`, `renew`, `user/info`, `GET /`) se retiraron en 2026-12 |
 | `/api/invitation` | `router/invitation.js` | invitaciones actuales sobre Supabase: crear desde preview, planes, créditos, datos del evento |
 | `/api/ai` | `router/ai.chat.route.js`, `router/ai.credits.route.js` | Lia (greeting/chat/approve/reject/feedback), consulta de créditos. Todas piden `Authorization: Bearer` y acceso a la invitación (`middlewares/validar-acceso-invitacion.js`), salvo `/guest-chat`: ese es público y se contiene en el propio handler (Haiku, mensaje ≤ 500 caracteres, historial ≤ 10 turnos, 20 preguntas / 10 min por IP, 300 al día por invitación contadas en `ai_agent_logs` con `tool_called` `guest_chat…`, solo invitaciones activas cuyo plan trae la feature `lia`) |
-| `/api/mail` | `router/mailer.js` | envío de emails transaccionales (gift, notificaciones) |
-| `/api/whats` | `router/whatsapp.js` | envío de plantillas WhatsApp y texto libre; `/api/whats/reminders` envía el template `reminder` (recordatorio manual, registra en `invitation_reminder_dispatches` e incrementa `guests.reminder_count`/`last_reminder_at` del principal) |
+| `/api/mail` | `router/mailer.js` | `send-mail` (formulario de colaboradores de next). El regalo (`send-gift`, `create-checkout-gift`) se retiró en 2026-12 |
+| `/api/whats` | `router/whatsapp.js` | envío de plantillas WhatsApp y texto libre. Los créditos los cobra el backend (`helpers/creditosWhatsapp.js`, RPC `consume_whatsapp_credits`, migración `2026-12-06b_consume_whatsapp_credits.sql`) en `/`, `/reminders`, `/bulk` y `/reminders/bulk`: sin saldo → 402 `NO_CREDITS`; el teléfono sale de la base (no de `payload.to`); un envío individual que Meta rechaza y los fallidos de un lote se devuelven; `/api/whats/reminders` envía el template `reminder` (recordatorio manual, registra en `invitation_reminder_dispatches` e incrementa `guests.reminder_count`/`last_reminder_at` del principal) |
 | `/api/webhook` | `router/webhook.js` | webhook entrante de WhatsApp (verify + receive) |
 | `/api/payment` | `controllers/payment.js` | Stripe Checkout (créditos, planes, side events, preview) |
 | `/api/payment/webhook` | montado directo en `index.js` | webhook de Stripe (raw body) |
-| `/api/wallet` | `router/wallet.js` | generación de pase Apple Wallet |
+| `/api/wallet` | `router/wallet.js` | pases de Apple Wallet desde Supabase (`/pase/...`) y servicio web de PassKit. `POST /pass` (pase con datos del cliente) se borró en 2026-12. En un Pop el pase es de Pops+ (`popEsPlus`, 403 `POPS_PLUS`) |
 | `/api/photos` | `router/photos.js` | fotos subidas por invitados (upload, likes) sobre Supabase Storage |
 | `/api/guests/import` | `router/guestImport.js` | carga masiva de invitados desde Excel: normaliza con Gemini (incluye `owners` y `tags` del evento como contexto para `side`/`tag`) y confirma el insert (gratis, no consume créditos) |
 
@@ -137,7 +126,6 @@ npm test   # no hay suite configurada (placeholder que falla)
 ## Variables de entorno que necesita
 ```
 PORT
-DB_CNN
 SECRET_JWT_SEED
 SUPABASE_URL
 SUPABASE_SERVICE_ROLE_KEY
@@ -152,6 +140,9 @@ EMAIL_PASS
 WA_ACCESS_TOKEN
 WA_PHONE_NUMBER_ID
 WA_WEBHOOK_VERIFY_TOKEN
+WA_APP_SECRET   # App Secret de Meta: firma X-Hub-Signature-256 del webhook (sin él se rechaza todo)
+SPOTIFY_CLIENT_ID
+SPOTIFY_CLIENT_SECRET   # GET /api/spotify/search (el secreto ya no va en vite)
 APPLE_TEAM_ID
 APPLE_PASS_TYPE_ID
 APPLE_WALLET_CERT_PASSWORD
@@ -161,17 +152,7 @@ CLIENT_URL   # presente en .env pero no se referencia en ningún .js actualmente
 ```
 
 ## Cosas que hay que saber antes de tocar este repo (gotchas)
-- **MongoDB solo existe para `/api/auth`**: en 2026-07 se eliminaron las
-  rutas/controllers/models legacy que corrían sobre Mongo para invitaciones,
-  invitados, tags y rsvp (producto "Lovelink") tras confirmar que ningún
-  frontend activo los consumía. Lo único que queda en Mongo es `models/user.js`,
-  usado por `controllers/auth.js` porque `iattend-vite` todavía depende de
-  `/api/auth/create-user` (Login, alta de usuario en Admin, modal de auth en
-  PreviewMood/Checkout). No asumas que "guests" se refiere a un solo sistema:
-  la tabla `guests` de Supabase (la que usa Lia) es independiente de
-  cualquier cosa relacionada a Mongo.
-- El JWT de auth usa el header `token`, no el estándar `Authorization:
-  Bearer` — cualquier cliente nuevo (o Postman) tiene que mandarlo así.
+- **MongoDB ya no existe** (2026-12): se borraron `database/config.js`, `models/user.js`, `middlewares/validar-jwt.js` y las dependencias `mongoose`, `mongodb` y `bcryptjs`. La tabla `guests` de Supabase es la única lista de invitados. `DB_CNN` ya no se lee.
 - `SUPABASE_SERVICE_ROLE_KEY` se usa en todas las llamadas a Supabase — este
   backend bypassa RLS por completo, así que cualquier validación de permisos
   tiene que vivir en el código del controller/RPC, no se puede confiar en
@@ -191,10 +172,6 @@ CLIENT_URL   # presente en .env pero no se referencia en ningún .js actualmente
   solo analytics de escritura.
 
 ## Pendientes / deuda técnica conocida
-- Cuando `iattend-vite` migre su login/alta de usuario a Supabase Auth,
-  `/api/auth`, `controllers/auth.js`, `models/user.js` y la conexión Mongo
-  completa (`database/config.js`, dependencia `mongoose`) quedan libres para
-  eliminarse.
 - `CLIENT_URL` está definido en `.env` pero no se usa en ningún archivo
   `.js` — limpiar o cablear si tenía un propósito.
 - Loop en creación de mesas cuando el nombre es ambiguo (ver lógica en

@@ -1,6 +1,7 @@
 const { response } = require('express');
 const supabase = require('../config/supabase');
 const { processBatch } = require('../services/whatsappBulkWorker');
+const { cobrarWhatsapp, devolverWhatsapp, responderSinCreditos, SinCreditosError } = require('../helpers/creditosWhatsapp');
 
 // Banco de recordatorios (plantillas de WhatsApp para comunicados a
 // invitados). Ver migrations/2026-10-27_create_reminder_templates.sql y
@@ -249,8 +250,9 @@ const armarPayload = (plantilla, telefono, bodyParams, buttonParam, headerImage)
 // Solo titulares (companion_id vacío) de esa invitación con número de México.
 // El teléfono y el nombre salen de la base, no del cliente. Se descartan los
 // que ya recibieron este mismo recordatorio en las últimas 20 h. Igual que el
-// envío masivo de invitaciones: responde 202, la app reserva los créditos
-// (accepted) y el worker reembolsa los fallidos al cerrar el lote.
+// envío masivo de invitaciones: cobra los créditos de los aceptados antes de
+// crear el lote (402 NO_CREDITS si no alcanzan), responde 202 y el worker
+// devuelve los fallidos al cerrar el lote.
 const crearLoteRecordatorio = async (req, res = response) => {
     try {
         const { templateId, items } = req.body || {};
@@ -338,6 +340,13 @@ const crearLoteRecordatorio = async (req, res = response) => {
             return res.status(400).json({ ok: false, msg: 'Ninguno de los invitados puede recibir este recordatorio' });
         }
 
+        try {
+            await cobrarWhatsapp({ invitationId, sideEventId, cantidad: aceptados.length });
+        } catch (error) {
+            if (error instanceof SinCreditosError) return responderSinCreditos(res);
+            throw error;
+        }
+
         const { data: lote, error: errorLote } = await supabase
             .from('invitation_send_batches')
             .insert({
@@ -352,6 +361,7 @@ const crearLoteRecordatorio = async (req, res = response) => {
             .select()
             .single();
 
+        if (errorLote) await devolverWhatsapp({ invitationId, sideEventId, cantidad: aceptados.length });
         if (errorLote) return res.status(500).json({ ok: false, msg: 'Error creating send batch', error: errorLote.message });
 
         const { error: errorItems } = await supabase
@@ -362,6 +372,7 @@ const crearLoteRecordatorio = async (req, res = response) => {
             await supabase.from('invitation_send_batches')
                 .update({ status: 'completed', completed_at: new Date().toISOString() })
                 .eq('id', lote.id);
+            await devolverWhatsapp({ invitationId, sideEventId, cantidad: aceptados.length });
             return res.status(500).json({ ok: false, msg: 'Error creating batch items', error: errorItems.message });
         }
 

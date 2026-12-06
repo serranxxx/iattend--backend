@@ -22,10 +22,9 @@ const PRICE_IDS = {
   PRO_20_OFF:       'price_1UaFY1AAdNlITNVbWr0IC7SR',   // $3,199
   PRO_MSI_PROMO:    'price_1UaHg5AAdNlITNVbpmncSmHc',   // $4,000 a meses (Buen Fin)
 
-  // Pops
-  POP:              'price_1UPBMpAAdNlITNVbsMytTDx4',   // $549 (lookup_key flash_event)
-  BUCKET_5_POPS:    'price_1UaH4PAAdNlITNVbL15skW9Y',   // $2,249 (solo contado)
-  BUCKET_10_POPS:   'price_1UaHjdAAdNlITNVbv6j6JQKZ',   // $4,000 (contado o a meses)
+  // Pops: el Pop suelto y los Buckets ya no se venden (2026-12). Solo quedan
+  // Pops Free y Pops+ (suscripción, lookup key pops_pro_monthly,
+  // helpers/popsSuscripcion.js).
 
   // Upgrade (pagas solo la diferencia). Cada uno solo se cobra si la
   // invitación está en el plan `desde` (controllers/payment.js).
@@ -62,14 +61,6 @@ const LEGACY_PRICE_IDS = {
   PRO_12_MESES:     'price_1UaFbGAAdNlITNVbO8YUryWU',   // $4,799 (pro_msi_12)
   PRO_MSI_PROMO_OLD:'price_1Ua6UjAAdNlITNVbmb5Jz64F',   // $3,199.20
   PRO_MSI_PROMO_3999:'price_1UYqUXAAdNlITNVb74nl51hN',  // $3,999 (lookup pro_promo_3999)
-  BUCKET_5_OLD:     'price_1UaF3tAAdNlITNVbtOJvbjYq',   // $2,200
-  BUCKET_5_3MSI:    'price_1UaF4DAAdNlITNVbRh1q4NiT',   // $2,370
-  BUCKET_5_6MSI:    'price_1UaF4UAAdNlITNVbYMERH6f6',   // $2,430
-  BUCKET_10_OLD:    'price_1UaF4aAAdNlITNVbvZ3h2Hkn',   // $3,850
-  BUCKET_10_3MSI:   'price_1UaF4qAAdNlITNVbZkkxzT6y',   // $4,170
-  BUCKET_10_6MSI:   'price_1UaF4wAAdNlITNVb5Mjjpl5m',   // $4,320
-  BUCKET_10_12MSI:  'price_1UaF58AAdNlITNVb7GhFSbuR',   // $4,560
-  BUCKET_10_3999:   'price_1UaH63AAdNlITNVbhFKdky3h',   // $3,999
 };
 
 const PRO = { type: 'plan', value: 'pro' };
@@ -77,8 +68,6 @@ const LEGACY_PRODUCTS = Object.fromEntries([
   ...['PLAN_PRO_TEST', 'PRO_ORIGINAL', 'PRO_ORIGINAL_3499', 'PRO_ORIG_MSI_A', 'PRO_ORIG_MSI_B', 'PRO_ORIG_MSI_C',
     'PRO_ORIG_MSI_3', 'PRO_ORIG_MSI_6', 'PRO_ORIG_MSI_12', 'PRO_3_MESES', 'PRO_6_MESES', 'PRO_12_MESES', 'PRO_MSI_PROMO_OLD', 'PRO_MSI_PROMO_3999']
     .map((k) => [LEGACY_PRICE_IDS[k], PRO]),
-  ...['BUCKET_5_OLD', 'BUCKET_5_3MSI', 'BUCKET_5_6MSI'].map((k) => [LEGACY_PRICE_IDS[k], { type: 'pops', value: 5 }]),
-  ...['BUCKET_10_OLD', 'BUCKET_10_3MSI', 'BUCKET_10_6MSI', 'BUCKET_10_12MSI', 'BUCKET_10_3999'].map((k) => [LEGACY_PRICE_IDS[k], { type: 'pops', value: 10 }]),
 ]);
 
 // Catalog used by webhook handler to resolve priceId → action
@@ -95,11 +84,6 @@ const PRODUCTS = {
   [PRICE_IDS.PLAN_PRO_MESES]:  { type: 'plan', value: 'pro' },
   [PRICE_IDS.PRO_20_OFF]:      { type: 'plan', value: 'pro' },
   [PRICE_IDS.PRO_MSI_PROMO]:   { type: 'plan', value: 'pro' },
-
-  // Pops gratis que se le suman a la cuenta (planner_benefits.free_flash_events).
-  [PRICE_IDS.POP]:             { type: 'pops', value: 1 },
-  [PRICE_IDS.BUCKET_5_POPS]:   { type: 'pops', value: 5 },
-  [PRICE_IDS.BUCKET_10_POPS]:  { type: 'pops', value: 10 },
 
   [PRICE_IDS.UPGRADE_TO_PRO]:  { type: 'plan', value: 'pro', desde: 'lite' },
   ...(PRICE_IDS.UPGRADE_PAPERLESS_TO_LITE ? { [PRICE_IDS.UPGRADE_PAPERLESS_TO_LITE]: { type: 'plan', value: 'lite', desde: 'paperless' } } : {}),

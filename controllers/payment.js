@@ -2,7 +2,7 @@ const express = require("express");
 const router = express.Router();
 const Stripe = require("stripe");
 const stripe = Stripe(process.env.STRIPE_SECRET_KEY);
-const { createInvitationWithPlan, createCheckoutQueue } = require("./supabase");
+const { createCheckoutQueue } = require("./supabase");
 const { PLAN_PRICES, PRODUCTS } = require("../config/stripe.products");
 const { getPlan, getPlanByPriceId } = require("../config/plans");
 const { resolveInstallmentLookupKey, opcionesDePago } = require("../config/stripe.installments");
@@ -282,65 +282,6 @@ router.post("/create-checkout-preview", async (req, res) => {
   } catch (error) {
     console.error("❌ Error creando checkout preview:", error.message);
     return res.status(500).json({ error: "Error creando checkout" });
-  }
-});
-
-router.post("/create-checkout-gift", async (req, res) => {
-  try {
-    const { senderName, recipientName, email, giftMessage, priceId } = req.body;
-
-    if (!email || !priceId) {
-      return res.status(400).json({ error: "email y priceId son requeridos" });
-    }
-
-    // Descuento global si quien compra es un planner (helpers/plannerBenefits.js)
-    const descuento = await descuentoParaCheckout(req);
-    const session = await stripe.checkout.sessions.create({
-      payment_method_types: ["card"],
-      mode: "payment",
-      ...(descuento.discounts ? { discounts: descuento.discounts } : {}),
-      line_items: [{ price: priceId, quantity: 1 }],
-      payment_method_options: await opcionesDePago(priceId),
-      metadata: {
-        ...descuento.metadata,
-        giftType: "gift",
-        priceId,
-        giftEmail: email,
-        senderName: senderName || "",
-        recipientName: recipientName || "",
-        giftMessage: giftMessage ? giftMessage.slice(0, 490) : "",
-      },
-      success_url: `https://www.iattend.site/dashboard?gift=sent`,
-      cancel_url: `https://www.iattend.site/dashboard`,
-    });
-
-    return res.status(200).json({ url: session.url });
-
-  } catch (error) {
-    console.error("❌ Error creando checkout gift:", error.message);
-    return res.status(500).json({ error: "Error creando checkout" });
-  }
-});
-
-router.post("/create-free", async (req, res) => {
-  const { userId, userEmail, name, phoneNumber, label, plan, owners } = req.body;
-
-  if (!userId || !plan || !name) {
-    return res.status(400).json({ ok: false, msg: "userId, plan y name son requeridos" });
-  }
-
-  try {
-    await createInvitationWithPlan(userId, plan, {
-      userEmail: userEmail || "",
-      name,
-      phoneNumber: phoneNumber || "",
-      label: label || "",
-      owners: owners ? JSON.stringify(owners) : "[]",
-    });
-
-    return res.status(201).json({ ok: true, msg: "Invitación creada" });
-  } catch (error) {
-    return res.status(500).json({ ok: false, msg: error.message || "Internal Server Error" });
   }
 });
 

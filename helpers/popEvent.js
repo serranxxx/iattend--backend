@@ -10,22 +10,8 @@ const stripe = Stripe(process.env.STRIPE_SECRET_KEY);
 // 2026-10-10d_eventos_flash.sql. La página del invitado es la misma de los side
 // events (iattend.events/side-event/:id).
 
-const POP_LOOKUP_KEY = 'flash_event';
 const POP_CREDITS = 30;
 const DESTINOS = ['mio', 'ahora', 'despues'];
-
-// Precio del producto "Pop" en Stripe, por su lookup key (cambiarlo
-// en Stripe no pide tocar código). Cache de 5 minutos.
-let cachePrecio = null;
-async function precioPop() {
-    if (cachePrecio && Date.now() - cachePrecio.at < 5 * 60 * 1000) return cachePrecio.precio;
-    const { data } = await stripe.prices.list({ lookup_keys: [POP_LOOKUP_KEY], active: true, limit: 1 });
-    const price = data?.[0];
-    if (!price) throw new Error('No hay precio activo de Pop en Stripe');
-    const precio = { priceId: price.id, amount: price.unit_amount / 100, currency: price.currency };
-    cachePrecio = { at: Date.now(), precio };
-    return precio;
-}
 
 /**
  * Valida el formulario: nombre, fecha (YYYY-MM-DD), hora opcional (HH:mm) y
@@ -156,4 +142,4 @@ async function sumarCreditosPop(sideEventId, amount) {
     return credits;
 }
 
-module.exports = { POP_CREDITS, precioPop, validarPop, crearPopEvent, sumarCreditosPop };
+module.exports = { POP_CREDITS, validarPop, crearPopEvent, sumarCreditosPop };

@@ -5,7 +5,7 @@ const { getPlan } = require('../config/plans');
 const { resolveInstallmentLookupKey, opcionesDePago } = require('../config/stripe.installments');
 const { validarCliente, validarEvento, urlOcupada, resolverCliente, enviarBienvenida, avisarEventoAsignado, crearEventoDeCliente } = require('../helpers/clientEvent');
 const { beneficiosDe, cuponDePorcentaje } = require('../helpers/plannerBenefits');
-const { precioPop, validarPop, crearPopEvent } = require('../helpers/popEvent');
+const { validarPop, crearPopEvent } = require('../helpers/popEvent');
 const { registrarVentaEcommerce } = require('./ventasEcommerce');
 
 const stripe = Stripe(process.env.STRIPE_SECRET_KEY);
@@ -291,16 +291,6 @@ const asignarCliente = async (req, res = response) => {
 
 // ── Pops (helpers/popEvent.js) ──
 
-// GET /api/planner/pop/precio → precio de lista y el descuento del planner.
-const precioEventoPop = async (req, res = response) => {
-    try {
-        const [{ amount, currency }, { discount_pct }] = await Promise.all([precioPop(), beneficiosDe(req.plannerId)]);
-        return res.json({ ok: true, amount, currency, discount_pct });
-    } catch (error) {
-        return res.status(500).json({ ok: false, msg: error.message });
-    }
-};
-
 // POST /api/planner/pop — crea un Pop. Los Pops son ilimitados: ya no se gasta
 // un Pop gratis ni se paga (el plan Free limita Pops activos y personas, no
 // cuántos se crean; ver migración 2026-11-23c). También un cliente
@@ -366,59 +356,6 @@ const crearPopGratis = async (req, res = response) => {
     }
 };
 
-// POST /api/planner/pop/checkout — Stripe con su descuento; lo crea el webhook.
-const checkoutPop = async (req, res = response) => {
-    const { error: invalido, datos } = validarPop(req.body);
-    if (invalido) return res.status(400).json({ ok: false, msg: invalido });
-
-    const origen = ORIGENES.test(req.body.origin || '') ? req.body.origin : (process.env.CLIENT_URL || 'https://www.iattend.site');
-
-    try {
-        const [{ priceId }, { discount_pct }] = await Promise.all([precioPop(), beneficiosDe(req.plannerId)]);
-
-        const { data: pendiente, error: pendienteError } = await supabase
-            .from('planner_events')
-            .insert({
-                planner_id: req.plannerId,
-                kind: 'flash',
-                tipo: 'compra',
-                estado: 'pendiente',
-                plan: 'flash',
-                descuento_pct: discount_pct,
-                payload: { ...datos, plannerEmail: req.plannerEmail },
-            })
-            .select('id')
-            .single();
-        if (pendienteError) return res.status(500).json({ ok: false, msg: pendienteError.message });
-
-        const session = await stripe.checkout.sessions.create({
-            payment_method_types: ['card'],
-            mode: 'payment',
-            line_items: [{ price: priceId, quantity: 1 }],
-            // El Pop suelto es de contado: sin esto Checkout ofrece meses.
-            payment_method_options: await opcionesDePago(priceId),
-            ...(discount_pct ? { discounts: [{ coupon: await cuponDePorcentaje(discount_pct) }] } : {}),
-            customer_email: req.plannerEmail || undefined,
-            metadata: {
-                plannerEventId: pendiente.id,
-                plannerId: req.plannerId,
-                userEmail: req.plannerEmail || '',
-                priceId,
-                ...(discount_pct ? { plannerDiscountPct: String(discount_pct) } : {}),
-            },
-            success_url: `${origen}/invitations?evento_planner=ok`,
-            cancel_url: `${origen}/invitations`,
-        });
-
-        await supabase.from('planner_events').update({ stripe_session_id: session.id }).eq('id', pendiente.id);
-
-        return res.json({ ok: true, url: session.url });
-    } catch (error) {
-        console.error('Error creando checkout de Pop:', error.message);
-        return res.status(500).json({ ok: false, msg: 'No se pudo iniciar el pago' });
-    }
-};
-
 /**
  * POST /api/planner/pop/:id/cliente  { correo_cliente, nombre_cliente }
  * Manda a su cliente un Pop creado "para enviar después".
@@ -462,5 +399,5 @@ const asignarClientePop = async (req, res = response) => {
 
 module.exports = {
     beneficios, crearEventoGratis, checkoutEvento, asignarCliente, finalizarEventoPlanner,
-    precioEventoPop, crearPopGratis, checkoutPop, asignarClientePop,
+    crearPopGratis, asignarClientePop,
 };

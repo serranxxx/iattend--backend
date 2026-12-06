@@ -12,7 +12,7 @@
 
 const axios = require('axios');
 const supabase = require('../config/supabase');
-const { sumarCreditosPop } = require('../helpers/popEvent');
+const { devolverWhatsapp } = require('../helpers/creditosWhatsapp');
 
 const SEND_INTERVAL_MS = 400;          // ~2.5 msg/s
 const RATE_LIMIT_BACKOFF_MS = 30000;   // pausa cuando Meta reporta rate limit
@@ -243,7 +243,7 @@ const processBatch = async (batchId) => {
     // Cierre del lote: status + reembolso de créditos por los fallidos
     const { data: finalBatch } = await supabase
       .from('invitation_send_batches')
-      .select('invitation_id, side_event_id, failed_count, status')
+      .select('invitation_id, side_event_id, failed_count, credits_reserved, status')
       .eq('id', batchId)
       .maybeSingle();
 
@@ -253,33 +253,17 @@ const processBatch = async (batchId) => {
         .update({ status: 'completed', completed_at: new Date().toISOString() })
         .eq('id', batchId);
 
-      if ((finalBatch.failed_count ?? 0) > 0) {
-        // Los créditos salen de la invitación; un Pop (sin
-        // invitación) tiene los suyos en side_events.credits.
-        if (finalBatch.invitation_id) {
-          const { data: inv } = await supabase
-            .from('invitations')
-            .select('credits')
-            .eq('id', finalBatch.invitation_id)
-            .maybeSingle();
-
-          if (inv) {
-            const { error: refundError } = await supabase
-              .from('invitations')
-              .update({ credits: (inv.credits ?? 0) + finalBatch.failed_count })
-              .eq('id', finalBatch.invitation_id);
-
-            if (refundError) console.error('[bulk] error reembolsando créditos:', refundError.message);
-            else console.log(`[bulk] lote ${batchId}: ${finalBatch.failed_count} créditos reembolsados`);
-          }
-        } else if (finalBatch.side_event_id) {
-          try {
-            await sumarCreditosPop(finalBatch.side_event_id, finalBatch.failed_count);
-            console.log(`[bulk] lote ${batchId}: ${finalBatch.failed_count} créditos reembolsados al Pop`);
-          } catch (error) {
-            console.error('[bulk] error reembolsando créditos al Pop:', error.message);
-          }
-        }
+      // Solo se devuelve lo que se cobró (credits_reserved): los fallidos,
+      // nunca más que lo reservado. Mismo destino que el cobro
+      // (helpers/creditosWhatsapp.js: Pop, side event de boda o invitación).
+      const devolver = Math.min(finalBatch.failed_count ?? 0, finalBatch.credits_reserved ?? 0);
+      if (devolver > 0) {
+        await devolverWhatsapp({
+          invitationId: finalBatch.invitation_id,
+          sideEventId: finalBatch.side_event_id,
+          cantidad: devolver,
+        });
+        console.log(`[bulk] lote ${batchId}: ${devolver} créditos reembolsados`);
       }
     }
 

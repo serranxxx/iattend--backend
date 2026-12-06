@@ -100,7 +100,7 @@ const listarProveedores = async (req, res = response) => {
 const beneficiosPlanners = async (req, res = response) => {
     try {
         const [{ data: filas, error }, { data: eventos, error: eventosError }] = await Promise.all([
-            supabase.from('planner_benefits').select('planner_id, free_events, free_flash_events, discount_pct, updated_at'),
+            supabase.from('planner_benefits').select('planner_id, free_events, discount_pct, updated_at'),
             supabase.from('planner_events').select('planner_id, tipo, kind').eq('estado', 'completado'),
         ]);
         if (error || eventosError) return res.status(500).json({ ok: false, msg: (error || eventosError).message });
@@ -122,19 +122,16 @@ const beneficiosPlanners = async (req, res = response) => {
     }
 };
 
-// PUT /api/admin/planners/:user_id/beneficios  { free_events, free_flash_events, discount_pct }
-// (a un cliente solo se le asignan Pops gratis: free_flash_events)
+// PUT /api/admin/planners/:user_id/beneficios  { free_events, discount_pct }
+// Solo planners y Administración. Los Pops gratis (free_flash_events) se
+// retiraron en 2026-12: los Pops ya son ilimitados (Pops Free / Pops+).
 const editarBeneficiosPlanner = async (req, res = response) => {
     const { user_id } = req.params;
     const freeEvents = Number(req.body?.free_events ?? 0);
-    const freePopEvents = Number(req.body?.free_flash_events ?? 0);
     const discountPct = Number(req.body?.discount_pct ?? 0);
 
     if (!Number.isInteger(freeEvents) || freeEvents < 0 || freeEvents > 100) {
         return res.status(400).json({ ok: false, msg: 'Eventos gratis debe ser un entero entre 0 y 100' });
-    }
-    if (!Number.isInteger(freePopEvents) || freePopEvents < 0 || freePopEvents > 100) {
-        return res.status(400).json({ ok: false, msg: 'Pops gratis debe ser un entero entre 0 y 100' });
     }
     if (!Number.isInteger(discountPct) || discountPct < 0 || discountPct > 90) {
         return res.status(400).json({ ok: false, msg: 'El descuento debe ser un entero entre 0 y 90' });
@@ -143,20 +140,21 @@ const editarBeneficiosPlanner = async (req, res = response) => {
     try {
         const { data: perfil } = await supabase.from('profiles').select('role').eq('user_id', user_id).maybeSingle();
         if (!perfil) return res.status(404).json({ ok: false, msg: 'Cuenta no encontrada' });
-        // Pops gratis: a cualquier cuenta (también clientes). Eventos gratis y
-        // descuento: solo planners y Administración; a un cliente no se le tocan.
-        const esPlanner = tieneFuncionesDePlanner(perfil.role);
+        // Eventos gratis y descuento: solo planners y Administración.
+        if (!tieneFuncionesDePlanner(perfil.role)) {
+            return res.status(400).json({ ok: false, msg: 'Los beneficios son solo para planners' });
+        }
 
         const { data, error } = await supabase
             .from('planner_benefits')
             .upsert({
                 planner_id: user_id,
-                ...(esPlanner ? { free_events: freeEvents, discount_pct: discountPct } : {}),
-                free_flash_events: freePopEvents,
+                free_events: freeEvents,
+                discount_pct: discountPct,
                 updated_at: new Date().toISOString(),
                 updated_by: req.adminUserId,
             }, { onConflict: 'planner_id' })
-            .select('planner_id, free_events, free_flash_events, discount_pct, updated_at')
+            .select('planner_id, free_events, discount_pct, updated_at')
             .single();
         if (error) return res.status(500).json({ ok: false, msg: error.message });
 
@@ -216,7 +214,6 @@ const crearPlanner = async (req, res = response) => {
         const { error: beneficiosError } = await supabase.from('planner_benefits').upsert({
             planner_id: userId,
             free_events: 1,
-            free_flash_events: 1,
             discount_pct: 0,
             updated_at: new Date().toISOString(),
             updated_by: req.adminUserId,
