@@ -79,8 +79,29 @@ async function telefonoDelInvitado({ invitationId = null, sideEventId = null, gu
     return telefono ? { telefono, nombre: data.name ?? null } : null;
 }
 
+/**
+ * ¿Es un reintento gratis? Regla de siempre (antes la aplicaba el front con
+ * `retry`): reenviar la invitación a un invitado cuyo último envío falló no
+ * cobra. Se decide con la base, no con lo que diga el cliente: el último
+ * registro de invitation_message_dispatches de ese invitado en ese evento
+ * tiene status 'failed'.
+ */
+async function esReintentoGratis({ invitationId = null, sideEventId = null, guestId }) {
+    let consulta = supabase
+        .from('invitation_message_dispatches')
+        .select('status')
+        .eq('guest_id', guestId);
+    consulta = sideEventId ? consulta.eq('side_event_id', sideEventId) : consulta.eq('invitation_id', invitationId);
+    const { data, error } = await consulta.order('created_at', { ascending: false }).limit(1).maybeSingle();
+    if (error) {
+        console.error('[whatsapp] no se pudo revisar el último envío:', error.message);
+        return false;
+    }
+    return data?.status === 'failed';
+}
+
 /** Respuesta 402 uniforme para el front. */
 const responderSinCreditos = (res) =>
     res.status(402).json({ ok: false, code: 'NO_CREDITS', msg: 'No tienes créditos suficientes para enviar por WhatsApp' });
 
-module.exports = { cobrarWhatsapp, devolverWhatsapp, telefonoDelInvitado, responderSinCreditos, SinCreditosError };
+module.exports = { cobrarWhatsapp, devolverWhatsapp, telefonoDelInvitado, esReintentoGratis, responderSinCreditos, SinCreditosError };

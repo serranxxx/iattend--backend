@@ -2,16 +2,22 @@ const express = require('express');
 const axios = require('axios');
 const supabase = require('../config/supabase');
 const { processBatch } = require('../services/whatsappBulkWorker');
-const { cobrarWhatsapp, devolverWhatsapp, telefonoDelInvitado, responderSinCreditos, SinCreditosError } = require('../helpers/creditosWhatsapp');
+const { cobrarWhatsapp, devolverWhatsapp, telefonoDelInvitado, esReintentoGratis, responderSinCreditos, SinCreditosError } = require('../helpers/creditosWhatsapp');
 
 // Envío individual (invitación o recordatorio): teléfono de la base, cobra 1
-// crédito antes de mandar y lo devuelve si Meta rechaza el envío. Devuelve
-// { telefono, nombre } o responde el error y devuelve null.
-const prepararEnvioIndividual = async (res, { invitationId, sideEventId, guestId, payload }) => {
+// crédito antes de mandar y lo devuelve si Meta rechaza el envío. Con
+// `reintentoGratis` (solo la invitación) no cobra si el último envío a ese
+// invitado falló. Devuelve { telefono, nombre, cobrado } o responde el error y
+// devuelve null.
+const prepararEnvioIndividual = async (res, { invitationId, sideEventId, guestId, payload, reintentoGratis = false }) => {
   const invitado = await telefonoDelInvitado({ invitationId, sideEventId, guestId });
   if (!invitado) {
     res.status(400).json({ ok: false, msg: 'El invitado no es de este evento o no tiene teléfono', data: null });
     return null;
+  }
+  payload.to = invitado.telefono;
+  if (reintentoGratis && await esReintentoGratis({ invitationId, sideEventId, guestId })) {
+    return { ...invitado, cobrado: 0 };
   }
   try {
     await cobrarWhatsapp({ invitationId, sideEventId, cantidad: 1 });
@@ -20,8 +26,7 @@ const prepararEnvioIndividual = async (res, { invitationId, sideEventId, guestId
     else res.status(500).json({ ok: false, msg: error.message, data: null });
     return null;
   }
-  payload.to = invitado.telefono;
-  return invitado;
+  return { ...invitado, cobrado: 1 };
 };
 
 
@@ -57,7 +62,7 @@ const sendWhatsappTemplate = async (req, res = express.response) => {
     }
 
 
-    const invitado = await prepararEnvioIndividual(res, { invitationId, sideEventId, guestId, payload });
+    const invitado = await prepararEnvioIndividual(res, { invitationId, sideEventId, guestId, payload, reintentoGratis: true });
     if (!invitado) return;
     const telefono = invitado.telefono;
 
@@ -76,7 +81,7 @@ const sendWhatsappTemplate = async (req, res = express.response) => {
       }));
     } catch (error) {
       // No salió: se devuelve el crédito.
-      await devolverWhatsapp({ invitationId, sideEventId, cantidad: 1 });
+      await devolverWhatsapp({ invitationId, sideEventId, cantidad: invitado.cobrado });
       throw error;
     }
 
@@ -183,7 +188,7 @@ const sendWhatsappReminder = async (req, res = express.response) => {
       }));
     } catch (error) {
       // No salió: se devuelve el crédito.
-      await devolverWhatsapp({ invitationId, sideEventId, cantidad: 1 });
+      await devolverWhatsapp({ invitationId, sideEventId, cantidad: invitado.cobrado });
       throw error;
     }
 
