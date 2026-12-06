@@ -1,7 +1,5 @@
 const { registrarVentaEcommerce } = require('./ventasEcommerce');
 const supabase = require("../config/supabase");
-const { sendMail } = require("./mailer");
-const { giftEmailTemplate } = require("./templates/giftEmail");
 const { PRODUCTS } = require("../config/stripe.products");
 const { getPlan, getPlanByPriceId, planEntitlements } = require("../config/plans");
 const { installmentByPriceId } = require("../config/stripe.installments");
@@ -97,13 +95,8 @@ async function processingPayment(session) {
     return;
   }
 
-  const { invitationId, userId, queueId, priceId, giftType } = session.metadata;
+  const { invitationId, userId, queueId, priceId } = session.metadata;
   if (!priceId) return;
-
-  if (giftType === "gift") {
-    await processGiftPayment(session.metadata);
-    return;
-  }
 
   // Price nuevo puesto desde Admin → Planes que todavía no está en
   // stripe.products.js: se resuelve contra el catálogo. El precio a meses de un
@@ -131,8 +124,6 @@ async function processingPayment(session) {
       const nuevaId = await createInvitationWithPlan(userId, product.value, session.metadata);
       await registrarVentaEcommerce({ invitationId: nuevaId, planName: product.value, session, plazo });
     }
-    // Pop / Buckets: Pops gratis para la cuenta que compró.
-    if (product.type === "pops") await sumarPopsGratis(userId, product.value);
     return;
   }
 
@@ -157,33 +148,6 @@ async function processingPayment(session) {
       break;
     default:
       break;
-  }
-}
-
-/**
- * Pops gratis para una cuenta (planner_benefits.free_flash_events): el Pop
- * suelto suma 1, los Buckets 5 o 10. Crea su fila si no tenía.
- */
-async function sumarPopsGratis(cuentaId, cantidad) {
-  try {
-    const { data: fila, error } = await supabase
-      .from("planner_benefits")
-      .select("free_flash_events")
-      .eq("planner_id", cuentaId)
-      .maybeSingle();
-    if (error) throw error;
-
-    const resultado = fila
-      ? await supabase
-        .from("planner_benefits")
-        .update({ free_flash_events: (fila.free_flash_events ?? 0) + cantidad, updated_at: new Date().toISOString() })
-        .eq("planner_id", cuentaId)
-      : await supabase
-        .from("planner_benefits")
-        .insert({ planner_id: cuentaId, free_flash_events: cantidad });
-    if (resultado.error) throw resultado.error;
-  } catch (error) {
-    console.error("Error sumando Pops gratis:", cuentaId, cantidad, error.message);
   }
 }
 
@@ -486,57 +450,6 @@ async function activatePlan(invitationId, planName) {
 
   if (error) {
     console.error("Error activando plan:", error);
-  }
-}
-
-async function processGiftPayment(metadata) {
-  const { giftEmail, senderName, recipientName, giftMessage } = metadata;
-  if (!giftEmail) return;
-
-  const giftCode = Math.floor(100000 + Math.random() * 900000).toString();
-  const email = giftEmail.toLowerCase();
-
-  // Directo en profiles: auth.admin.listUsers() solo trae los primeros 50.
-  const { data: perfilExistente } = await supabase
-    .from("profiles")
-    .select("user_id")
-    .ilike("user_email", email.replace(/[%_\\]/g, "\\$&"))
-    .limit(1)
-    .maybeSingle();
-  const alreadyExists = !!perfilExistente;
-
-  if (!alreadyExists) {
-    const { data, error } = await supabase.auth.admin.createUser({
-      email,
-      password: giftCode,
-      email_confirm: true,
-    });
-
-    if (!error && data?.user) {
-      await supabase.from("profiles").insert({
-        user_id: data.user.id,
-        full_name: recipientName || "",
-        user_email: email,
-        role: "gift",
-        active: true,
-      });
-    } else if (error) {
-      console.error("Error creando usuario gift:", error);
-    }
-  }
-
-  const activationLink = `https://www.iattend.site/login`;
-  const html = giftEmailTemplate({
-    senderName: senderName || "Alguien especial",
-    personalMessage: giftMessage || "",
-    giftCode,
-    activationLink,
-  });
-
-  try {
-    await sendMail(email, "Alguien pensó en ti — I attend 🎁", html);
-  } catch (err) {
-    console.error("Error enviando gift email:", err.message);
   }
 }
 

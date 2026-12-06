@@ -6,8 +6,7 @@
 // ofrece todos los plazos activos en la cuenta), así que cada producto tiene
 // un precio y se decide solo si se ofrecen meses o no. PRO tiene dos
 // productos: contado (sin meses) y "a meses" (más caro, absorbe la comisión;
-// el cliente elige el plazo en Stripe). Bucket 10 cuesta lo mismo de contado
-// o a meses; Bucket 5 es solo de contado.
+// el cliente elige el plazo en Stripe).
 //
 // La regla vive también en Stripe: en el Dashboard (Settings → Payment
 // methods → Meses sin intereses) los plazos 3, 6 y 12 tienen un mínimo de
@@ -30,10 +29,8 @@ const CATALOGO = {
     lite: { productId: 'prod_ThrfrgJ7bGsk3f', priceId: 'price_1Tl9jyAAdNlITNVbm0hq6omU', tipo: 'plan', plan: 'lite', msi: false },
     paperless: { productId: 'prod_ThrfQpVr7gTuLS', priceId: 'price_1SkRvtAAdNlITNVbj8BA6F2Q', tipo: 'plan', plan: 'paperless', msi: false },
 
-    // Pops (el Pop suelto se cobra por su lookup_key `flash_event`, helpers/popEvent.js)
-    pop_individual: { productId: 'prod_VQ1P4AEuKpGcSY', priceId: 'price_1UPBMpAAdNlITNVbsMytTDx4', tipo: 'pops', pops: 1, msi: false },
-    bucket_5: { productId: 'prod_VbRxwmHXwYccpu', priceId: 'price_1UaH4PAAdNlITNVbL15skW9Y', tipo: 'pops', pops: 5, msi: false },
-    bucket_10: { productId: 'prod_VbRy89kVxXQ6on', priceId: 'price_1UaHjdAAdNlITNVbv6j6JQKZ', tipo: 'pops', pops: 10, msi: true },
+    // Pops: el Pop suelto y los Buckets ya no se venden (2026-12); Pops+ es
+    // una suscripción (helpers/popsSuscripcion.js), fuera de este catálogo.
 
     // Promos (temporales)
     pro_20_off: { productId: 'prod_VbSSieDvJfgvz3', priceId: 'price_1UaFY1AAdNlITNVbWr0IC7SR', tipo: 'plan', plan: 'pro', msi: false },

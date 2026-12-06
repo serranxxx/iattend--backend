@@ -5,50 +5,6 @@ const { generateSimpleId } = require('../helpers/simpleId');
 const VALID_TYPES = ['female', 'male', 'child', 'undefined'];
 const VALID_TIERS = ['A', 'B', 'C', 'D'];
 
-const NORMALIZE_SYSTEM_PROMPT = `Eres un asistente que normaliza listas de invitados de boda subidas
-en Excel para la plataforma I attend. Recibes filas crudas (columnas
-arbitrarias, en cualquier idioma u orden) y debes devolver un array JSON
-con un objeto por fila, siguiendo EXACTAMENTE este esquema:
-
-{
-  "name": "string",
-  "phone_number": "string — tal cual viene en el Excel, sin agregar lada si no la trae",
-  "tag": "string | null",
-  "type": "female | male | child | undefined",
-  "tier": "A | B | C | D | null",
-  "side": "string (debe coincidir EXACTO con un elemento de owners) | null",
-  "notes": "string | null",
-  "meal": "string | null",
-  "special_needs": "string | null",
-  "companion_of": "string | null — nombre EXACTO de otro invitado en este mismo archivo al que acompaña"
-}
-
-Reglas de mapeo:
-- tag: te dan una lista "tags" de tags ya existentes en el evento. Si el
-  valor del Excel (ignorando mayúsculas/minúsculas, espacios y errores de
-  tipeo triviales) es claramente el mismo tag que uno de esa lista, usa
-  EXACTAMENTE ese tag existente (con su capitalización original) — no
-  crees un duplicado. Si varias filas de este mismo archivo usan
-  variaciones de escritura del mismo tag nuevo (ej. "amigos", "Amigos",
-  "amigoss"), usa una única versión normalizada (Title Case) consistente
-  para todas esas filas. No fusiones tags que sean genuinamente distintos
-  aunque se parezcan (ej. "Amigos" y "Amigos Novia" NO son el mismo tag).
-- type: mapea la columna de género/categoría a female | male | child | undefined.
-- tier: NO es una decisión tuya de prioridad — solo traduce si el Excel ya
-  trae una señal explícita de prioridad (números, "alta/baja", estrellas).
-  Más alto → A, más bajo → D. Si no hay ninguna señal, usa null.
-- side: matchea SOLO por nombre exacto contra el array owners que te dan
-  como contexto. Un genérico "de parte del novio/la novia" sin nombre
-  propio, o un nombre que no hace match, siempre es null. Nunca infieras
-  por heurística de género o contexto.
-- notes: null por default; cualquier anotación que no encaje en otro
-  campo estructurado va aquí tal cual.
-- phone_number: se sube tal cual viene, sin asumir lada.
-- companion_of: solo si el Excel indica explícitamente que esta persona
-  acompaña a otra persona presente en el mismo archivo.
-
-Responde ÚNICAMENTE con el array JSON, sin texto adicional ni markdown.`;
-
 function coerceRow(raw) {
     const type = VALID_TYPES.includes(raw?.type) ? raw.type : 'undefined';
     const tier = VALID_TIERS.includes(raw?.tier) ? raw.tier : null;
@@ -67,91 +23,6 @@ function coerceRow(raw) {
     };
 }
 
-async function normalizeGuests(req, res) {
-    // Un Pop no tiene invitación: llega solo side_events_id (validarAccesoEvento
-    // ya revisó que quien llama lo gestiona). Sin lados ni etiquetas propias.
-    const { invitation_id, side_events_id, owners, tags, rows } = req.body;
-
-    if (!invitation_id && !side_events_id) {
-        return res.status(400).json({ success: false, error: 'invitation_id o side_events_id es requerido' });
-    }
-    if (!Array.isArray(rows) || rows.length === 0) {
-        return res.status(400).json({ success: false, error: 'rows debe ser un array con al menos una fila' });
-    }
-
-    const startedAt = Date.now();
-
-    try {
-        const model = genAI.getGenerativeModel({
-            model: AI_MODELS.GEMINI,
-            generationConfig: { responseMimeType: 'application/json' },
-        });
-
-        const contextText = `owners: ${JSON.stringify(owners || [])}\ntags: ${JSON.stringify(tags || [])}\n\nFilas del Excel:\n${JSON.stringify(rows)}`;
-
-        const result = await model.generateContent({
-            systemInstruction: NORMALIZE_SYSTEM_PROMPT,
-            contents: [{ role: 'user', parts: [{ text: contextText }] }],
-        });
-
-        let parsed;
-        try {
-            parsed = JSON.parse(result.response.text());
-        } catch (parseErr) {
-            throw new Error('Gemini no devolvió un JSON válido: ' + parseErr.message);
-        }
-
-        if (!Array.isArray(parsed)) throw new Error('Gemini no devolvió un array');
-
-        const normalizedRows = parsed.map((raw) => {
-            const row = coerceRow(raw);
-            const side = owners?.includes(row.side) ? row.side : null;
-            return { ...row, side };
-        });
-
-        const usage = result.response.usageMetadata;
-        const tokensIn = usage?.promptTokenCount || 0;
-        const tokensOut = usage?.candidatesTokenCount || 0;
-        const costUsd = calculateCost(AI_MODELS.GEMINI, tokensIn, tokensOut);
-
-        await supabase.rpc('log_ai_interaction', {
-            p_invitation_id: invitation_id || null,
-            p_model: AI_MODELS.GEMINI,
-            p_tokens_in: tokensIn,
-            p_tokens_out: tokensOut,
-            p_cost_usd: costUsd,
-            p_tool_called: 'bulk_import_normalize',
-            p_duration_ms: Date.now() - startedAt,
-            p_success: true,
-        });
-
-        return res.json({ success: true, rows: normalizedRows });
-    } catch (err) {
-        console.error('Error en POST /api/guests/import/normalize:', err);
-
-        await supabase.rpc('log_ai_interaction', {
-            p_invitation_id: invitation_id || null,
-            p_model: AI_MODELS.GEMINI,
-            p_tokens_in: 0,
-            p_tokens_out: 0,
-            p_cost_usd: 0,
-            p_tool_called: 'bulk_import_normalize',
-            p_duration_ms: Date.now() - startedAt,
-            p_success: false,
-            p_error_message: err.message,
-        }).catch(() => {});
-
-        return res.status(500).json({ success: false, error: err.message });
-    }
-}
-
-// ── Mapeo de columnas ──────────────────────────────────────────────────
-// La IA ya no recibe la lista completa: solo los encabezados, unas filas de
-// muestra y los valores distintos de las columnas "de categoría" (pocos
-// valores). Devuelve qué columna es cada dato y cómo traducir esos valores;
-// el front lo aplica a todas las filas. Así no importa el tamaño de la lista
-// (antes 100 KB o una respuesta cortada tronaban todo), sale más rápido y no
-// se manda a Google la lista entera de nombres y teléfonos.
 const CAMPOS_SIMPLES = ['phone_number', 'phone_code', 'tag', 'type', 'tier', 'side', 'meal', 'special_needs', 'companion_of'];
 const MAX_MUESTRA = 6;
 const MAX_ENCABEZADOS = 80;
@@ -280,7 +151,7 @@ async function mapColumns(req, res) {
                 contents: [{ role: 'user', parts: [{ text: contexto }] }],
             });
             const usage = result.response.usageMetadata;
-            return { modelo: AI_MODELS.GEMINI, json: leerJSON(result.response.text()), tin: usage?.promptTokenCount || 0, tout: usage?.candidatesTokenCount || 0 };
+            return { modelo: AI_MODELS.GEMINI, json: leerJSON(result.response.text()), tin: usage?.promptTokenCount || 0, tout: (usage?.candidatesTokenCount || 0) + (usage?.thoughtsTokenCount || 0) };
         },
         async () => {
             const msg = await anthropic.messages.create({
@@ -431,4 +302,4 @@ async function confirmImport(req, res) {
     }
 }
 
-module.exports = { normalizeGuests, mapColumns, existingGuests, confirmImport };
+module.exports = { mapColumns, existingGuests, confirmImport };

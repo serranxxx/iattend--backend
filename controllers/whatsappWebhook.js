@@ -1,8 +1,8 @@
 const express = require('express');
+const crypto = require('crypto');
 const supabase = require('../config/supabase');
 const { sendWhatsappFreeTextMessage } = require('./whatsapp');
 
-const MEDIA_TYPES_TO_DOWNLOAD = ['image', 'audio', 'document', 'sticker'];
 // El mensaje completo (trim) debe ser únicamente el link — no basta con que lo contenga.
 const INSTAGRAM_SOLO_URL_REGEX = /^https?:\/\/(www\.)?instagram\.com\/([a-zA-Z0-9_.]+)\/?(\?[^\s]*)?$/i;
 
@@ -26,49 +26,6 @@ const verifyWhatsappWebhook = async (req, res = express.response) => {
       msg: 'Error verifying WhatsApp webhook',
       error: error.message,
     });
-  }
-};
-
-// ── Media helpers ─────────────────────────────────────────────────────────
-
-const fetchMediaMeta = async (mediaId) => {
-  const response = await fetch(
-    `https://graph.facebook.com/v19.0/${mediaId}`,
-    { headers: { Authorization: `Bearer ${process.env.WA_ACCESS_TOKEN}` } }
-  );
-  if (!response.ok) throw new Error(`Meta media meta error: ${response.statusText}`);
-  return response.json(); // { url, mime_type, file_size, ... }
-};
-
-const downloadMedia = async (url) => {
-  const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${process.env.WA_ACCESS_TOKEN}` },
-  });
-  if (!response.ok) throw new Error(`Media download error: ${response.statusText}`);
-  return Buffer.from(await response.arrayBuffer());
-};
-
-const uploadToStorage = async (mediaId, buffer, mimeType) => {
-  const ext = mimeType?.split('/')[1]?.split(';')[0] ?? 'bin';
-  const path = `whatsapp-media/${mediaId}.${ext}`;
-
-  const { error } = await supabase.storage
-    .from('media') // ← tu bucket
-    .upload(path, buffer, { contentType: mimeType, upsert: true });
-
-  if (error) throw new Error(`Storage upload error: ${error.message}`);
-
-  return supabase.storage.from('media').getPublicUrl(path).data.publicUrl;
-};
-
-const resolveMediaUrl = async (mediaId) => {
-  try {
-    const { url, mime_type } = await fetchMediaMeta(mediaId);
-    const buffer = await downloadMedia(url);
-    return await uploadToStorage(mediaId, buffer, mime_type);
-  } catch (err) {
-    console.error('resolveMediaUrl error:', err.message);
-    return null;
   }
 };
 
@@ -363,11 +320,9 @@ const processIncomingMessages = async (messages, contacts = []) => {
       // si no es vendedor, el prospecto ya se creó (sin_asignar) pero el mensaje sigue el flujo normal de abajo
     }
 
-    // Descargar y subir a storage solo los tipos que no son video
-    let mediaUrl = null;
-    if (mediaId && MEDIA_TYPES_TO_DOWNLOAD.includes(message.type)) {
-      mediaUrl = await resolveMediaUrl(mediaId);
-    }
+    // La media entrante no se guarda (2026-12): no hay bucket para ella. Queda
+    // solo el media_id; getWhatsappMediaUrl la trae de Meta cuando se pide.
+    const mediaUrl = null;
 
     let dispatchId = null;
 
@@ -400,7 +355,7 @@ const processIncomingMessages = async (messages, contacts = []) => {
 
     console.log(
       `[WA] from:${message.from} | type:${message.type}`,
-      mediaId ? `| media:${mediaUrl ?? 'id-only (video)'}` : '',
+      mediaId ? `| media:${mediaId}` : '',
       `| dispatch:${dispatchId ?? 'no match'}`
     );
 
@@ -412,10 +367,34 @@ const processIncomingMessages = async (messages, contacts = []) => {
   }
 };
 
+// ── Firma de Meta ─────────────────────────────────────────────────────────
+
+// Meta firma cada POST con HMAC-SHA256 del body crudo y el App Secret de la
+// app (header X-Hub-Signature-256: "sha256=<hex>"). El body crudo lo guarda
+// index.js en req.rawBody (express.json con `verify` solo para esta ruta).
+// Sin WA_APP_SECRET no se acepta nada: mejor perder el POST (Meta reintenta)
+// que guardar mensajes que cualquiera puede inventar.
+const firmaValida = (req) => {
+  const secreto = process.env.WA_APP_SECRET?.trim();
+  if (!secreto) {
+    console.error('[WA] Falta WA_APP_SECRET: no se puede validar la firma del webhook');
+    return false;
+  }
+  const firma = String(req.get('x-hub-signature-256') || '');
+  if (!firma.startsWith('sha256=') || !Buffer.isBuffer(req.rawBody)) return false;
+
+  const esperada = crypto.createHmac('sha256', secreto).update(req.rawBody).digest('hex');
+  const recibida = firma.slice(7);
+  if (recibida.length !== esperada.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(recibida, 'utf8'), Buffer.from(esperada, 'utf8'));
+};
+
 // ── Controlador principal ─────────────────────────────────────────────────
 
 const receiveWhatsappWebhook = async (req, res) => {
   try {
+    if (!firmaValida(req)) return res.sendStatus(401);
+
     const body = req.body;
 
     if (!body.entry) return res.sendStatus(200);

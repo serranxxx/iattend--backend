@@ -246,7 +246,7 @@ async function runGeminiLoop(systemPrompt, messages, tools, executeTool, invitat
     const response = result.response
 
     totalIn  += response.usageMetadata?.promptTokenCount     || 0
-    totalOut += response.usageMetadata?.candidatesTokenCount || 0
+    totalOut += (response.usageMetadata?.candidatesTokenCount || 0) + (response.usageMetadata?.thoughtsTokenCount || 0)
 
     const fnCalls = response.functionCalls()
 

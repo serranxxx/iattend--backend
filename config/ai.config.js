@@ -21,7 +21,9 @@ const TOKEN_COSTS = {
     [MODELS.anthropic]: { input: 3.00,  output: 15.00 },
     [MODELS.haiku]:     { input: 1.00,  output: 5.00  },
     [MODELS.openai]:    { input: 0.15,  output: 0.60  },
-    [MODELS.gemini]:    { input: 0.075, output: 0.30  },
+    // Precio oficial al 2026-12-06. La salida cobra también los tokens de
+    // thinking (usageMetadata.thoughtsTokenCount): súmalos a la salida.
+    [MODELS.gemini]:    { input: 0.30,  output: 2.50  },
 };
 
 // Alias usados por ai.chat.route (Fase 5)

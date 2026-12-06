@@ -4,6 +4,7 @@ const { generateWalletPass } = require('../services/wallet/walletService');
 const { datosPaseInvitacion, datosPaseSide, datosPorSerie } = require('../services/wallet/datosPase');
 const { avisarPases, tocarPases } = require('../services/wallet/avisos');
 const { buscarSideEventPorClave, numeroSiempre } = require('../helpers/sideEventClave');
+const { popEsPlus } = require('../helpers/popPlus');
 
 /*
   Pases de Apple Wallet que se actualizan (ver services/wallet/datosPase.js).
@@ -56,6 +57,11 @@ const paseSide = async (req, res) => {
     try {
         const evento = await buscarSideEventPorClave(req.params.eventId, 'id');
         if (!evento) return res.status(404).json({ ok: false, msg: 'Evento o invitado no encontrado' });
+        // Apple Wallet en un Pop es de Pops+ (pop_es_plus; un side event de
+        // boda siempre pasa). Los pases que ya se bajaron siguen actualizándose.
+        if (!(await popEsPlus(evento.id))) {
+            return res.status(403).json({ ok: false, code: 'POPS_PLUS', msg: 'Apple Wallet es de Pops+' });
+        }
         const codigo = String(req.get('x-codigo-invitado') ?? '').trim();
         // Transición: la página vieja de events todavía no manda el código.
         if (codigo || !numeroSiempre()) {

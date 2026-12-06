@@ -4,8 +4,9 @@ const { generateNumericPin } = require('../helpers/simpleId');
 const { conciliarComisionesStripe } = require('../helpers/comisionStripe');
 
 const TIPOS_VENDEDOR_VALIDOS = ['interno', 'externo'];
-// Pop: venta de un Pop (side_event_id, sin invitación).
-const PLANES_VALIDOS = ['PRO', 'Lite', 'Paperless', 'Flash'];
+// El Pop suelto (plan 'Flash') ya no se vende (2026-12): el alta manual es
+// solo de invitaciones. Las ventas de Pops que ya existen se quedan como están.
+const PLANES_VALIDOS = ['PRO', 'Lite', 'Paperless'];
 // transferencia pide comprobante de cada abono; digital (Stripe) no.
 const METODOS_PAGO_VALIDOS = ['transferencia', 'digital'];
 const UNIQUE_VIOLATION = '23505';
@@ -170,50 +171,6 @@ const editarVenta = async (req, res = response) => {
     }
 }
 
-// Pops (side events sin invitación) sin venta, por nombre del evento,
-// correo del cliente o nombre/correo de la planner (un Pop "para enviar
-// después" no tiene cliente). Van con side_event_id y plan 'Flash' para que el
-// alta manual los distinga.
-const popSinVenta = async (term) => {
-    const { data: planners } = await supabase
-        .from('profiles')
-        .select('user_id')
-        // Comas y paréntesis romperían el filtro .or de PostgREST.
-        .or(`full_name.ilike.${term.replace(/[(),]/g, '')},user_email.ilike.${term.replace(/[(),]/g, '')}`)
-        .limit(20);
-    const plannerIds = (planners || []).map(p => p.user_id);
-
-    const campos = 'id, name, user_email, planner_id';
-    const [{ data: byName }, { data: byEmail }, { data: byPlanner }] = await Promise.all([
-        supabase.from('side_events').select(campos).is('invitation_id', null).ilike('name', term).limit(20),
-        supabase.from('side_events').select(campos).is('invitation_id', null).ilike('user_email', term).limit(20),
-        plannerIds.length
-            ? supabase.from('side_events').select(campos).is('invitation_id', null).in('planner_id', plannerIds).limit(20)
-            : Promise.resolve({ data: [] }),
-    ]);
-    const porId = new Map();
-    [...(byName || []), ...(byEmail || []), ...(byPlanner || [])].forEach(f => porId.set(f.id, f));
-    const lista = [...porId.values()];
-    if (!lista.length) return [];
-
-    const [{ data: conVenta }, { data: perfiles }] = await Promise.all([
-        supabase.from('ventas').select('side_event_id').in('side_event_id', lista.map(f => f.id)),
-        supabase.from('profiles').select('user_id, full_name').in('user_id', [...new Set(lista.map(f => f.planner_id).filter(Boolean))]),
-    ]);
-    const tomados = new Set((conVenta || []).map(v => v.side_event_id));
-    const nombrePlanner = new Map((perfiles || []).map(p => [p.user_id, p.full_name]));
-    return lista
-        .filter(f => !tomados.has(f.id))
-        .slice(0, 10)
-        .map(f => ({
-            side_event_id: f.id,
-            name: f.name,
-            user_email: f.user_email,
-            planner: nombrePlanner.get(f.planner_id) || null,
-            plan: 'Flash',
-        }));
-}
-
 const buscarInvitacionesSinVenta = async (req, res = response) => {
     const { q } = req.query;
 
@@ -236,10 +193,9 @@ const buscarInvitacionesSinVenta = async (req, res = response) => {
         [...(byName || []), ...(byEmail || [])].forEach(inv => byId.set(inv.id, inv));
 
         const candidates = [...byId.values()];
-        const popes = await popSinVenta(term);
 
         if (!candidates.length) {
-            return res.status(200).json({ invitations: popes });
+            return res.status(200).json({ invitations: [] });
         }
 
         const { data: existingVentas, error: e3 } = await supabase
@@ -252,7 +208,7 @@ const buscarInvitacionesSinVenta = async (req, res = response) => {
         const takenIds = new Set((existingVentas || []).map(v => v.invitation_id));
         const available = candidates.filter(c => !takenIds.has(c.id)).slice(0, 20);
 
-        return res.status(200).json({ invitations: [...available, ...popes] });
+        return res.status(200).json({ invitations: available });
 
     } catch (error) {
         return res.status(500).json({ ok: false, msg: error.message || 'Internal Server Error' });
@@ -260,20 +216,18 @@ const buscarInvitacionesSinVenta = async (req, res = response) => {
 }
 
 const crearVentaManual = async (req, res = response) => {
-    const { invitation_id, side_event_id, vendedor_id, precio_acordado, descuento_pct, fecha_venta, metodo_pago } = req.body;
-    // Un Pop (side_event_id) siempre es plan Pop.
-    const plan = side_event_id ? 'Flash' : req.body.plan;
+    const { invitation_id, side_event_id, vendedor_id, plan, precio_acordado, descuento_pct, fecha_venta, metodo_pago } = req.body;
 
     if (metodo_pago !== undefined && !METODOS_PAGO_VALIDOS.includes(metodo_pago)) {
         return res.status(400).json({ ok: false, msg: 'metodo_pago inválido' });
     }
 
-    if (!invitation_id && !side_event_id) {
-        return res.status(400).json({ ok: false, msg: 'invitation_id o side_event_id es requerido' });
+    if (side_event_id) {
+        return res.status(400).json({ ok: false, msg: 'Los Pops ya no se venden por separado' });
     }
 
-    if (plan === 'Flash' && !side_event_id) {
-        return res.status(400).json({ ok: false, msg: 'El plan Pop es solo para Pops' });
+    if (!invitation_id) {
+        return res.status(400).json({ ok: false, msg: 'invitation_id es requerido' });
     }
 
     if (!vendedor_id) {
@@ -289,21 +243,16 @@ const crearVentaManual = async (req, res = response) => {
     }
 
     try {
-        const [tabla, columna, id] = side_event_id
-            ? ['side_events', 'side_event_id', side_event_id]
-            : ['invitations', 'invitation_id', invitation_id];
+        const [columna, id] = ['invitation_id', invitation_id];
 
         const { data: evento, error: invError } = await supabase
-            .from(tabla)
-            .select(side_event_id ? 'id, invitation_id' : 'id')
+            .from('invitations')
+            .select('id')
             .eq('id', id)
             .maybeSingle();
 
         if (invError) return res.status(500).json({ ok: false, msg: invError.message });
-        if (!evento) return res.status(404).json({ ok: false, msg: side_event_id ? 'Pop no encontrado' : 'Invitación no encontrada' });
-        if (side_event_id && evento.invitation_id) {
-            return res.status(400).json({ ok: false, msg: 'Ese side event es de una invitación, no un Pop' });
-        }
+        if (!evento) return res.status(404).json({ ok: false, msg: 'Invitación no encontrada' });
 
         const { data: existing, error: existingError } = await supabase
             .from('ventas')
@@ -312,7 +261,7 @@ const crearVentaManual = async (req, res = response) => {
             .maybeSingle();
 
         if (existingError) return res.status(500).json({ ok: false, msg: existingError.message });
-        if (existing) return res.status(409).json({ ok: false, msg: side_event_id ? 'Este Pop ya tiene una venta registrada' : 'Esta invitación ya tiene una venta registrada' });
+        if (existing) return res.status(409).json({ ok: false, msg: 'Esta invitación ya tiene una venta registrada' });
 
         const { data: vendedor, error: vendedorError } = await supabase
             .from('vendedores')

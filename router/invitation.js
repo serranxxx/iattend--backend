@@ -1,5 +1,5 @@
 const { Router } = require('express');
-const { updateInvitationActive, updateInvitationCredits, updateInvitationData, updateInvitationFields, AddNewOwner, RemoveOwnerByIndex, createInvitationFromPreview, setPlan } = require('../controllers/invitation');
+const { updateInvitationCredits, updateInvitationData, updateInvitationFields, AddNewOwner, RemoveOwnerByIndex, createInvitationFromPreview } = require('../controllers/invitation');
 const { createInvitationWithPlan } = require('../controllers/supabase');
 const supabase = require('../config/supabase');
 const { validarAdmin } = require('../middlewares/validar-admin');
@@ -61,9 +61,6 @@ const soloPlanFree = (req, res, next) => {
 };
 
 router.post('/create-from-preview', conSesion, soloParaSiMismo('user_id'), previewSinPlan, createInvitationFromPreview);
-// Sin llamadas desde el front: el plan y `active` los pone el webhook de Stripe.
-router.patch('/set-plan', validarAdmin, setPlan);
-router.patch('/update-active', validarAdmin, updateInvitationActive);
 // Solo Admin → Eventos recarga créditos a mano; sin esto cualquiera podía
 // fijar los créditos de cualquier invitación.
 router.patch('/update-credits', validarAdmin, updateInvitationCredits);
@@ -71,42 +68,6 @@ router.patch('/update-data', accesoPorId, updateInvitationData);
 router.patch('/update-fields', accesoPorId, updateInvitationFields);
 router.patch('/add-owner', accesoPorId, AddNewOwner);
 router.patch('/remove-owner', accesoPorId, RemoveOwnerByIndex);
-
-// Sin llamadas desde el front (la vista previa usa create-from-preview) y crea
-// una invitación PRO: solo Administración.
-router.post('/save-preview', validarAdmin, async (req, res) => {
-    const { userId, userEmail, data } = req.body;
-
-    if (!userId || !data) {
-        return res.status(400).json({ ok: false, msg: 'userId y data son requeridos' });
-    }
-
-    const eventDate = data?.cover?.date?.value || null;
-
-    const { data: inv, error } = await supabase
-        .from('invitations')
-        .insert({
-            user_id: userId,
-            user_email: userEmail || '',
-            active: false,
-            type: 'closed',
-            plan: 'pro',
-            data,
-            started: false,
-            label: '',
-            name: '',
-            tickets: 300,
-            tags: ['Amigos', 'Familia', 'Trabajo'],
-            credits: 0,
-            owners: [],
-            event_date: eventDate,
-        })
-        .select('id')
-        .single();
-
-    if (error) return res.status(400).json({ ok: false, msg: error.message });
-    return res.status(201).json({ ok: true, id: inv.id });
-});
 
 router.patch('/save-preview/:id', accesoPorParam, async (req, res) => {
     const { id } = req.params;

@@ -2,6 +2,32 @@ const express = require('express');
 const axios = require('axios');
 const supabase = require('../config/supabase');
 const { processBatch } = require('../services/whatsappBulkWorker');
+const { cobrarWhatsapp, devolverWhatsapp, telefonoDelInvitado, esReintentoGratis, responderSinCreditos, SinCreditosError } = require('../helpers/creditosWhatsapp');
+
+// Envío individual (invitación o recordatorio): teléfono de la base, cobra 1
+// crédito antes de mandar y lo devuelve si Meta rechaza el envío. Con
+// `reintentoGratis` (solo la invitación) no cobra si el último envío a ese
+// invitado falló. Devuelve { telefono, nombre, cobrado } o responde el error y
+// devuelve null.
+const prepararEnvioIndividual = async (res, { invitationId, sideEventId, guestId, payload, reintentoGratis = false }) => {
+  const invitado = await telefonoDelInvitado({ invitationId, sideEventId, guestId });
+  if (!invitado) {
+    res.status(400).json({ ok: false, msg: 'El invitado no es de este evento o no tiene teléfono', data: null });
+    return null;
+  }
+  payload.to = invitado.telefono;
+  if (reintentoGratis && await esReintentoGratis({ invitationId, sideEventId, guestId })) {
+    return { ...invitado, cobrado: 0 };
+  }
+  try {
+    await cobrarWhatsapp({ invitationId, sideEventId, cantidad: 1 });
+  } catch (error) {
+    if (error instanceof SinCreditosError) responderSinCreditos(res);
+    else res.status(500).json({ ok: false, msg: error.message, data: null });
+    return null;
+  }
+  return { ...invitado, cobrado: 1 };
+};
 
 
 const sendWhatsappTemplate = async (req, res = express.response) => {
@@ -27,26 +53,37 @@ const sendWhatsappTemplate = async (req, res = express.response) => {
       });
     }
 
-    if ((!invitationId && !sideEventId) || !guestId || !guestPhone) {
+    if ((!invitationId && !sideEventId) || !guestId) {
       return res.status(400).json({
         ok: false,
-        msg: 'Missing required fields: invitationId (or sideEventId), guestId, guestPhone',
+        msg: 'Missing required fields: invitationId (or sideEventId), guestId',
         data: null
       });
     }
 
+
+    const invitado = await prepararEnvioIndividual(res, { invitationId, sideEventId, guestId, payload, reintentoGratis: true });
+    if (!invitado) return;
+    const telefono = invitado.telefono;
 
     const phoneNumberId = process.env.WA_PHONE_NUMBER_ID;
     const token = process.env.WA_ACCESS_TOKEN;
 
     const url = `https://graph.facebook.com/v22.0/${phoneNumberId}/messages`;
 
-    const { data } = await axios.post(url, payload, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json"
-      }
-    });
+    let data;
+    try {
+      ({ data } = await axios.post(url, payload, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json"
+        }
+      }));
+    } catch (error) {
+      // No salió: se devuelve el crédito.
+      await devolverWhatsapp({ invitationId, sideEventId, cantidad: invitado.cobrado });
+      throw error;
+    }
 
     const metaMessageId = data?.messages?.[0]?.id || null;
 
@@ -57,7 +94,7 @@ const sendWhatsappTemplate = async (req, res = express.response) => {
         side_event_id: sideEventId ?? null,
         guest_id: guestId,
         guest_name: guestName || null,
-        guest_phone: guestPhone,
+        guest_phone: telefono,
         meta_message_id: metaMessageId,
         status: 'processing',
         raw_send_response: data
@@ -98,8 +135,8 @@ const sendWhatsappTemplate = async (req, res = express.response) => {
 // a propósito: registra en invitation_reminder_dispatches (tabla propia, para
 // que get_failed_dispatches no confunda un recordatorio fallido con una
 // invitación inicial fallida) y actualiza el contador cacheado en guests.
-// El descuento de crédito NO va aquí: lo hace el frontend tras el 200, igual
-// que en el envío inicial.
+// El crédito lo cobra el backend antes de mandar (prepararEnvioIndividual) y
+// lo devuelve si Meta rechaza el envío; el front ya no toca los créditos.
 const sendWhatsappReminder = async (req, res = express.response) => {
   try {
 
@@ -124,25 +161,36 @@ const sendWhatsappReminder = async (req, res = express.response) => {
       });
     }
 
-    if ((!invitationId && !sideEventId) || !guestId || !guestPhone) {
+    if ((!invitationId && !sideEventId) || !guestId) {
       return res.status(400).json({
         ok: false,
-        msg: 'Missing required fields: invitationId (or sideEventId), guestId, guestPhone',
+        msg: 'Missing required fields: invitationId (or sideEventId), guestId',
         data: null
       });
     }
+
+    const invitado = await prepararEnvioIndividual(res, { invitationId, sideEventId, guestId, payload });
+    if (!invitado) return;
+    const telefono = invitado.telefono;
 
     const phoneNumberId = process.env.WA_PHONE_NUMBER_ID;
     const token = process.env.WA_ACCESS_TOKEN;
 
     const url = `https://graph.facebook.com/v22.0/${phoneNumberId}/messages`;
 
-    const { data } = await axios.post(url, payload, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json"
-      }
-    });
+    let data;
+    try {
+      ({ data } = await axios.post(url, payload, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json"
+        }
+      }));
+    } catch (error) {
+      // No salió: se devuelve el crédito.
+      await devolverWhatsapp({ invitationId, sideEventId, cantidad: invitado.cobrado });
+      throw error;
+    }
 
     const metaMessageId = data?.messages?.[0]?.id || null;
 
@@ -166,7 +214,7 @@ const sendWhatsappReminder = async (req, res = express.response) => {
         guest_id: guestId,
         side_event_id: sideEventId ?? null,
         guest_name: guestName || null,
-        guest_phone: guestPhone,
+        guest_phone: telefono,
         meta_message_id: metaMessageId,
         template_name: payload.template.name,
         reminder_number: reminderNumber,
@@ -220,8 +268,9 @@ const sendWhatsappReminder = async (req, res = express.response) => {
 
 // Envío masivo: crea el lote + items en Supabase y responde 202 de inmediato
 // (sin timeouts por diseño). El worker procesa la cola en segundo plano.
-// Los créditos NO se cobran aquí: el frontend reserva N al recibir el 202 y
-// el worker reembolsa los fallidos al cerrar el lote.
+// Los N créditos se cobran aquí, antes de aceptar el lote (402 NO_CREDITS si
+// no alcanzan); el worker devuelve los fallidos al cerrarlo. El teléfono de
+// cada invitado sale de la base, no del cliente.
 const createWhatsappBulk = async (req, res = express.response) => {
   try {
     // sideEventId opcional: lote de un side event — los guestId de los items
@@ -245,13 +294,42 @@ const createWhatsappBulk = async (req, res = express.response) => {
       });
     }
 
-    const invalid = items.find((i) => !i?.guestId || !i?.guestPhone || !i?.payload?.to || !i?.payload?.template?.name);
+    const invalid = items.find((i) => !i?.guestId || !i?.payload?.template?.name);
     if (invalid) {
       return res.status(400).json({
         ok: false,
-        msg: 'Every item requires guestId, guestPhone and a valid payload (to, template.name)',
+        msg: 'Every item requires guestId and a valid payload (template.name)',
         data: null
       });
+    }
+
+    // Teléfonos de la base: solo invitados de este evento, con número.
+    const ids = [...new Set(items.map((i) => Number(i.guestId)))];
+    const { data: invitados, error: invitadosError } = sideEventId
+      ? await supabase.from('side_events_guests').select('id, phone_number').eq('side_events_id', sideEventId).in('id', ids)
+      : await supabase.from('guests').select('id, phone_number').eq('invitation_id', invitationId).in('id', ids);
+    if (invitadosError) {
+      return res.status(500).json({ ok: false, msg: 'Error reading guests', error: invitadosError.message });
+    }
+    const telefonos = new Map((invitados || [])
+      .map((g) => [Number(g.id), String(g.phone_number ?? '').replace(/[^\d]/g, '')])
+      .filter(([, tel]) => tel));
+    const vistos = new Set();
+    const aceptados = items.filter((i) => {
+      const id = Number(i.guestId);
+      if (!telefonos.has(id) || vistos.has(id)) return false;
+      vistos.add(id);
+      return true;
+    });
+    if (!aceptados.length) {
+      return res.status(400).json({ ok: false, msg: 'Ninguno de los invitados es de este evento con teléfono', data: null });
+    }
+
+    try {
+      await cobrarWhatsapp({ invitationId, sideEventId, cantidad: aceptados.length });
+    } catch (error) {
+      if (error instanceof SinCreditosError) return responderSinCreditos(res);
+      throw error;
     }
 
     const { data: batch, error: batchError } = await supabase
@@ -259,30 +337,34 @@ const createWhatsappBulk = async (req, res = express.response) => {
       .insert({
         invitation_id: invitationId || null,
         side_event_id: sideEventId ?? null,
-        total: items.length,
+        total: aceptados.length,
         status: 'processing',
-        credits_reserved: items.length
+        credits_reserved: aceptados.length
       })
       .select()
       .single();
 
     if (batchError) {
       console.error('Error creating send batch:', batchError);
+      await devolverWhatsapp({ invitationId, sideEventId, cantidad: aceptados.length });
       return res.status(500).json({ ok: false, msg: 'Error creating send batch', error: batchError.message });
     }
 
     const { error: itemsError } = await supabase
       .from('invitation_send_batch_items')
-      .insert(items.map((i) => ({
-        batch_id: batch.id,
-        invitation_id: invitationId || null,
-        side_event_id: sideEventId ?? null,
-        guest_id: i.guestId,
-        guest_name: i.guestName || null,
-        guest_phone: i.guestPhone,
-        payload: i.payload,
-        status: 'queued'
-      })));
+      .insert(aceptados.map((i) => {
+        const telefono = telefonos.get(Number(i.guestId));
+        return {
+          batch_id: batch.id,
+          invitation_id: invitationId || null,
+          side_event_id: sideEventId ?? null,
+          guest_id: i.guestId,
+          guest_name: i.guestName || null,
+          guest_phone: telefono,
+          payload: { ...i.payload, to: telefono },
+          status: 'queued'
+        };
+      }));
 
     if (itemsError) {
       console.error('Error creating batch items:', itemsError);
@@ -290,6 +372,7 @@ const createWhatsappBulk = async (req, res = express.response) => {
       await supabase.from('invitation_send_batches')
         .update({ status: 'completed', completed_at: new Date().toISOString() })
         .eq('id', batch.id);
+      await devolverWhatsapp({ invitationId, sideEventId, cantidad: aceptados.length });
       return res.status(500).json({ ok: false, msg: 'Error creating batch items', error: itemsError.message });
     }
 
@@ -299,7 +382,7 @@ const createWhatsappBulk = async (req, res = express.response) => {
     return res.status(202).json({
       ok: true,
       msg: 'Batch accepted',
-      data: { batchId: batch.id, total: items.length }
+      data: { batchId: batch.id, total: aceptados.length, skipped: items.length - aceptados.length }
     });
 
   } catch (error) {

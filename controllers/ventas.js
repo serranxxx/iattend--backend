@@ -13,7 +13,8 @@ const TIPO_EVENTO_LABELS = {
     xv: 'xv',
 };
 
-const PLANES_VALIDOS = ['PRO', 'Lite'];
+// Lo que puede vender un vendedor (2026-12): Paperless, Lite y PRO.
+const PLANES_VALIDOS = ['PRO', 'Lite', 'Paperless'];
 
 const checkCliente = async (req, res = response) => {
     const { correo } = req.query;

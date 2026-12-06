@@ -1,7 +1,6 @@
 const express = require('express');
 require('dotenv').config();
 const cors = require('cors');
-const { dbConnection } = require('./database/config');
 const nocache = require('nocache');
 
 const Stripe = require("stripe");
@@ -20,9 +19,6 @@ process.on('uncaughtException', (error) => {
 // Crear el servidor de express
 const app = express();
 app.use(nocache());
-
-// Base de datos
-dbConnection();
 
 
 const allowedOrigins = [
@@ -51,10 +47,6 @@ const corsOptions = {
 };
 
 app.use(cors(corsOptions));
-
-app.use(express.static('public'));
-app.use('/uploads', express.static('uploads'));
-app.use('/drafts', express.static('drafts'));
 
 app.post(
     "/api/payment/webhook",
@@ -97,6 +89,11 @@ app.post(
 );
 
 
+// Webhook de WhatsApp: la firma de Meta (X-Hub-Signature-256) se calcula sobre
+// el body crudo, así que se guarda en req.rawBody antes del parser global.
+app.use('/api/webhook/whatsapp', express.json({
+    verify: (req, res, buf) => { req.rawBody = buf; },
+}));
 // Importar invitados manda la lista ya revisada (hasta 3,000 filas): más que
 // los 100 KB por omisión. Va antes del parser global para ganarle.
 app.use('/api/guests/import', express.json({ limit: '5mb' }));
@@ -167,6 +164,8 @@ app.use('/api/admin', require('./router/supportTickets').adminRouter);
 app.use('/api/support', require('./router/supportTickets').publicRouter);
 app.use('/api/plans', require('./router/plans').publicRouter);
 app.use('/api/comprar', require('./router/comprar'));
+// Búsqueda de canciones (el secreto de Spotify ya no va en el front).
+app.use('/api/spotify', require('./router/spotify'));
 app.use('/api/configuracion-pagos', require('./router/configuracionPagos'));
 
 const { iniciarReglaVolverAContactar } = require('./helpers/prospectosScheduler');

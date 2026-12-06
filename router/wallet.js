@@ -1,11 +1,7 @@
 const express = require('express');
-const { generatePass } = require('../controllers/walletController');
 const servicio = require('../controllers/walletServicio');
 
 const router = express.Router();
-
-// Pase armado con los datos que manda quien llama (sin actualizaciones).
-router.post('/pass', generatePass);
 
 // Pase de un invitado leído de Supabase, con número de serie fijo (se actualiza).
 router.get('/pase/invitacion/:invitationId/:guestId', servicio.paseInvitacion);

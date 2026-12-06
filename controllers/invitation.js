@@ -1,36 +1,6 @@
 const supabase = require("../config/supabase");
 const { planEntitlements } = require("../config/plans");
 
-const updateInvitationActive = async (req, res = response) => {
-    const { id, active } = req.body;
-
-    try {
-
-        const { error } = await supabase
-            .from('invitations')
-            .update({ active })
-            .eq('id', id);
-
-        if (error) {
-            return res.status(400).json({
-                ok: false,
-                msg: error.message
-            });
-        }
-
-        res.status(200).json({
-            ok: true,
-            msg: 'Active updated successfully'
-        });
-
-    } catch (error) {
-        res.status(500).json({
-            ok: false,
-            msg: error.message || 'Internal Server Error'
-        });
-    }
-};
-
 const updateInvitationCredits = async (req, res = response) => {
     const { id, credits } = req.body;
 
@@ -298,39 +268,11 @@ const createInvitationFromPreview = async (req, res) => {
     }
 };
 
-const setPlan = async (req, res) => {
-    const { id, plan } = req.body;
-
-    if (!id || !plan) {
-        return res.status(400).json({ ok: false, msg: 'id y plan son requeridos' });
-    }
-
-    const planName = plan === 'pro' ? 'pro' : 'lite';
-
-    try {
-        const { error } = await supabase
-            .from('invitations')
-            .update({
-                plan: planName,
-                ...(await planEntitlements(planName)),
-                active: true,
-            })
-            .eq('id', id);
-
-        if (error) return res.status(400).json({ ok: false, msg: error.message });
-        return res.status(200).json({ ok: true });
-    } catch (err) {
-        return res.status(500).json({ ok: false, msg: err.message || 'Internal Server Error' });
-    }
-};
-
 module.exports = {
-    updateInvitationActive,
     updateInvitationData,
     updateInvitationCredits,
     updateInvitationFields,
     AddNewOwner,
     RemoveOwnerByIndex,
     createInvitationFromPreview,
-    setPlan,
 };
