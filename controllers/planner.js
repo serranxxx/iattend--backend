@@ -291,9 +291,8 @@ const asignarCliente = async (req, res = response) => {
 
 // ── Pops (helpers/popEvent.js) ──
 
-// POST /api/planner/pop — crea un Pop. Los Pops son ilimitados: ya no se gasta
-// un Pop gratis ni se paga (el plan Free limita Pops activos y personas, no
-// cuántos se crean; ver migración 2026-11-23c). También un cliente
+// POST /api/planner/pop — crea un Pop gastando uno de los Pops gratis que Admin
+// le asignó a la cuenta (Administración no gasta). También un cliente
 // (validarCuenta): el suyo siempre es para él y no lleva planner.
 // "A mi cliente" y "Enviar después" son de Pops+ (402 POPS_PLUS en Free).
 // Nace con pops_plus = false: su plan es el de la cuenta dueña.
@@ -324,10 +323,22 @@ const crearPopGratis = async (req, res = response) => {
             }
         }
 
+        // Cada Pop gasta uno de los Pops gratis que Admin le asignó a la cuenta
+        // (planner_benefits.free_flash_events); sin ninguno, 409 SIN_POPS_GRATIS.
+        // Administración no gasta.
+        const gastaGratis = !req.esAdmin;
+        if (gastaGratis) {
+            const { data: hayPop, error: rpcError } = await supabase
+                .rpc('consumir_evento_flash_gratis', { p_planner_id: req.plannerId });
+            if (rpcError) return res.status(500).json({ ok: false, msg: rpcError.message });
+            if (!hayPop) return res.status(409).json({ ok: false, code: 'SIN_POPS_GRATIS', msg: 'Ya no tienes Pops disponibles' });
+        }
+
         let pop;
         try {
             pop = await crearPopEvent(datos, { plannerId: req.plannerId, plannerEmail: req.plannerEmail, sinPlanner: req.esPlanner === false, popsPlus: false });
         } catch (error) {
+            if (gastaGratis) await supabase.rpc('devolver_evento_flash_gratis', { p_planner_id: req.plannerId });
             return res.status(500).json({ ok: false, msg: error.message });
         }
 

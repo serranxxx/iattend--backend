@@ -136,6 +136,19 @@ const DIAS_PRUEBA = 30;
 const esPruebaAdmin = (fila) => fila?.plan === 'plus' && fila?.status === 'trialing'
     && !fila?.stripe_subscription_id;
 
+/*
+  Pops+ para todos (8 dic 2026, temporal): toda cuenta es Plus, sin prueba ni
+  Free. En la base lo cierra la migración 2026-12-08_pops_plus_para_todos.sql
+  (pops_plan_de = 'plus' para todos). Su gemelo en el front: PLUS_PARA_TODOS de
+  iattend-vite vistaPlanAdmin.js.
+*/
+const PLUS_PARA_TODOS = true;
+
+/** Pops+ de verdad (pagado o dado a mano): vigente y que no sea la prueba de Admin. */
+const pagaPlus = (fila) => fila?.plan === 'plus' && VIGENTE.includes(fila?.status)
+    && (!fila.current_period_end || Date.parse(fila.current_period_end) > Date.now())
+    && !esPruebaAdmin(fila);
+
 /** { vence, dias } si la cuenta está en su prueba gratis vigente; si no, null. */
 const pruebaVigente = (fila) => {
     if (!esPruebaAdmin(fila) || !fila.current_period_end) return null;
@@ -179,6 +192,8 @@ async function quitarPrueba(userId) {
 }
 
 module.exports = {
+    PLUS_PARA_TODOS,
+    pagaPlus,
     DIAS_PRUEBA,
     pruebaVigente,
     activarPrueba,

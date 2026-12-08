@@ -89,6 +89,9 @@ router.post(
 // Plan del Pop para el editor: { plus } (true = puede usar funciones Plus).
 router.get('/:id/plan', conEvento, validarAccesoEvento, async (req, res) => {
     try {
+        // Pops+ para todos (helpers/popsSuscripcion.js): Plus y sin prueba.
+        const { PLUS_PARA_TODOS } = require('../helpers/popsSuscripcion');
+        if (PLUS_PARA_TODOS) return res.json({ ok: true, plus: true, prueba: null });
         const plus = await popEsPlus(req.params.id);
         // Prueba gratis de Pops+ del dueño (Admin): el Pop es Plus, pero el
         // editor sigue marcando con la insignia lo que es Plus y avisa cuándo
