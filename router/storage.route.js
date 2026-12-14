@@ -2,9 +2,9 @@
     Storage de "Subidos" de una invitación
     host + /api/storage
 
-    Límite base de 10 MB (invitations.storage_limit_mb); se amplía a 30, 50 o
-    100 MB a 5 créditos I attend por MB de diferencia (10 → 30 = 100 créditos,
-    como siempre). El Photo Wall y el audio de la canción no cuentan
+    Límite base de 25 MB (invitations.storage_limit_mb, antes 10; migración
+    2026-12-14_storage_base_25mb.sql); se amplía a 30, 50 o 100 MB a 5
+    créditos I attend por MB de diferencia (25 → 30 = 25 créditos). El Photo Wall y el audio de la canción no cuentan
     (ver migración 2026-10-28c_storage_por_invitacion.sql). Única fuente del
     paquete: el front lo pide aquí.
 */
@@ -17,7 +17,7 @@ const { validarAccesoInvitacion } = require('../middlewares/validar-acceso-invit
 const { tieneFuncionesDePlanner } = require('../helpers/roles');
 
 // extra_mb / cost: el paquete único de antes (lo leen las versiones viejas del front).
-const STORAGE_PACKAGE = { base_mb: 10, extra_mb: 30, cost: 100, mb_cost: 5, levels: [30, 50, 100] };
+const STORAGE_PACKAGE = { base_mb: 25, extra_mb: 30, cost: 25, mb_cost: 5, levels: [30, 50, 100] };
 // Pops: mismo precio por MB que la invitación (100 créditos / 20 MB = 5) y
 // niveles 5 → 15 → 30 MB. Se cobra la diferencia con el límite actual
 // (migración 2026-11-01_storage_pops.sql).
