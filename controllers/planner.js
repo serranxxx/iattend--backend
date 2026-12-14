@@ -369,7 +369,9 @@ const crearPopGratis = async (req, res = response) => {
 
 /**
  * POST /api/planner/pop/:id/cliente  { correo_cliente, nombre_cliente }
- * Manda a su cliente un Pop creado "para enviar después".
+ * Manda a su cliente un Pop creado "para enviar después" o uno suyo ("para
+ * mí", user_id = el planner): pasa a ser del cliente y el planner lo sigue
+ * gestionando (planner_id). Uno que ya es de otro cliente no se reasigna.
  */
 const asignarClientePop = async (req, res = response) => {
     const { error: invalido, cliente } = validarCliente(req.body);
@@ -385,14 +387,21 @@ const asignarClientePop = async (req, res = response) => {
         if (!pop || pop.invitation_id || pop.planner_id !== req.plannerId) {
             return res.status(404).json({ ok: false, msg: 'Evento no encontrado' });
         }
-        if (pop.user_id) return res.status(409).json({ ok: false, msg: 'Este evento ya se le envió a un cliente' });
+        const propio = pop.user_id && pop.user_id === req.plannerId;
+        if (pop.user_id && !propio) return res.status(409).json({ ok: false, msg: 'Este evento ya se le envió a un cliente' });
 
         const cuenta = await resolverCliente(cliente);
-        const { data: asignado, error: updateError } = await supabase
+        if (cuenta.userId === req.plannerId) {
+            await cuenta.borrarCuenta();
+            return res.status(400).json({ ok: false, msg: 'Escribe el correo de tu cliente, no el tuyo' });
+        }
+        // Solo si nadie lo cambió mientras tanto (sigue sin cliente o sigue siendo suyo).
+        let asignar = supabase
             .from('side_events')
             .update({ user_id: cuenta.userId, user_email: cliente.correo })
-            .eq('id', pop.id)
-            .is('user_id', null)
+            .eq('id', pop.id);
+        asignar = propio ? asignar.eq('user_id', pop.user_id) : asignar.is('user_id', null);
+        const { data: asignado, error: updateError } = await asignar
             .select('id')
             .maybeSingle();
         if (updateError || !asignado) {
