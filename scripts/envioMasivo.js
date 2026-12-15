@@ -15,6 +15,15 @@
       node scripts/envioMasivo.js preparar --invitacion <uuid> [opciones]
       node scripts/envioMasivo.js enviar   --invitacion <uuid> [opciones] --confirmar
       node scripts/envioMasivo.js reporte  --lote <uuid>[,<uuid>…]
+      node scripts/envioMasivo.js prueba   --invitacion <uuid> --telefono 52614…[,52656…]
+      node scripts/envioMasivo.js estatus  --telefono 52614…[,…] [--invitacion <uuid>]
+
+    prueba: manda la plantilla a esos números sin cobrar créditos ni cambiar
+    el estado de nadie, pero deja registro para seguir la entrega. Si el número
+    es de un invitado del evento, va con su propio link y queda en
+    invitation_message_dispatches (guest_id es obligatorio ahí); si no, va con
+    el link del primer invitado y queda en whatsapp_freetext_dispatches (sale
+    en el chat de Admin como mensaje enviado). El webhook actualiza las dos.
 
     Opciones de preparar / enviar:
       --plantilla invitation_retry   (la única de invitación que usa la app hoy)
@@ -351,7 +360,75 @@ async function reporte(lotesArg) {
     console.log(`\nGuardado en ${archivo}\n`);
 }
 
-const comandos = { plantillas, preparar, enviar, reporte };
+// ── Prueba (no cobra ni cambia estados, pero deja registro) ─────────────
+const soloDigitos = (t) => String(t || '').replace(/\D/g, '');
+const ultimos10 = (t) => soloDigitos(t).slice(-10);
+
+async function prueba() {
+    const telefonos = String(args.telefono || '').split(',').map(soloDigitos).filter(Boolean);
+    if (!telefonos.length) salir('Falta --telefono 52614…');
+    const { inv, imagen, problemas, elegibles } = await preparar();
+    const graves = problemas.filter((p) => !p.startsWith('Créditos insuficientes'));
+    if (graves.length) salir('Corrige lo de arriba antes de mandar la prueba');
+
+    const { data: invitados } = await supabase.from('guests')
+        .select('id, name, phone_number, password').eq('invitation_id', inv.id).not('phone_number', 'is', null);
+    const porTelefono = new Map((invitados || []).filter((g) => ultimos10(g.phone_number).length === 10).map((g) => [ultimos10(g.phone_number), g]));
+    const deRelleno = elegibles[0] || (invitados || []).find((g) => g.password);
+
+    for (const tel of telefonos) {
+        const to = tel.length === 10 ? `52${tel}` : tel;
+        const invitado = porTelefono.get(ultimos10(to));
+        const payload = payloadInvitacion(inv, { ...(invitado || deRelleno), phone_number: `+${to}` }, imagen, args.idioma);
+        let data;
+        try {
+            ({ data } = await axios.post(`${GRAPH}/${process.env.WA_PHONE_NUMBER_ID}/messages`, payload, {
+                headers: { Authorization: `Bearer ${process.env.WA_ACCESS_TOKEN}`, 'Content-Type': 'application/json' },
+            }));
+        } catch (e) {
+            console.log(`✖ +${to}: ${JSON.stringify(e?.response?.data?.error || e.message)}`);
+            continue;
+        }
+        const metaId = data?.messages?.[0]?.id || null;
+        const { error } = invitado
+            ? await supabase.from('invitation_message_dispatches').insert({
+                invitation_id: inv.id, guest_id: invitado.id, guest_name: invitado.name,
+                guest_phone: to, meta_message_id: metaId, status: 'processing', raw_send_response: data,
+            })
+            : await supabase.from('whatsapp_freetext_dispatches').insert({
+                invitation_id: inv.id, to_phone: to, meta_message_id: metaId, status: 'processing', raw_send_response: data,
+                message_body: `[Prueba] invitación ${payload.template.name}: ${textoPlantilla(inv.data)}`,
+            });
+        console.log(`✔ +${to}${invitado ? ` (${invitado.name})` : ' (no es invitado)'} · ${metaId}${error ? ` · NO se guardó el registro: ${error.message}` : ''}`);
+    }
+    console.log(`\nEstatus en unos minutos: node scripts/envioMasivo.js estatus --telefono ${telefonos.join(',')}\n`);
+}
+
+// ── Estatus por teléfono (envíos individuales, de lote o de prueba) ──────
+async function estatus() {
+    const telefonos = String(args.telefono || '').split(',').map(ultimos10).filter(Boolean);
+    if (!telefonos.length) salir('Falta --telefono');
+    for (const t of telefonos) {
+        let q1 = supabase.from('invitation_message_dispatches')
+            .select('guest_name, guest_phone, status, created_at, delivered_at, raw_webhook').like('guest_phone', `%${t}`)
+            .order('created_at', { ascending: false }).limit(5);
+        let q2 = supabase.from('whatsapp_freetext_dispatches')
+            .select('to_phone, status, created_at, delivered_at, read_at, message_body, raw_webhook').like('to_phone', `%${t}`)
+            .order('created_at', { ascending: false }).limit(5);
+        if (args.invitacion) { q1 = q1.eq('invitation_id', args.invitacion); q2 = q2.eq('invitation_id', args.invitacion); }
+        const [{ data: a }, { data: b }] = await Promise.all([q1, q2]);
+        const filas = [
+            ...(a || []).map((d) => ({ cuando: d.created_at, quien: d.guest_name, estado: d.status, err: d.raw_webhook?.errors?.[0] })),
+            ...(b || []).map((d) => ({ cuando: d.created_at, quien: d.message_body?.startsWith('[Prueba]') ? 'prueba' : 'texto libre', estado: d.status, err: d.raw_webhook?.errors?.[0] })),
+        ].sort((x, y) => y.cuando.localeCompare(x.cuando));
+        console.log(`\n${t}:`);
+        if (!filas.length) console.log('  sin registros');
+        filas.forEach((f) => console.log(`  ${f.cuando.slice(0, 16)} · ${f.quien || ''} · ${ESTADO[f.estado] || f.estado}${f.err ? ` · ${f.err.code} ${f.err.title || ''}` : ''}`));
+    }
+    console.log('');
+}
+
+const comandos = { plantillas, preparar, enviar, reporte, prueba, estatus };
 if (!comandos[comando]) {
     console.log('Uso: node scripts/envioMasivo.js <plantillas|preparar|enviar|reporte> [opciones] (ver el encabezado del archivo)');
     process.exit(comando ? 1 : 0);
