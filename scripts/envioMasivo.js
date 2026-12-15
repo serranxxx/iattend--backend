@@ -20,6 +20,7 @@
       --plantilla invitation_retry   (la única de invitación que usa la app hoy)
       --idioma es|en|…               idioma con el que abre el link (?lang=)
       --solo-mx                      solo números +52, como el botón de la app
+      --con-fecha                    "Título - fecha" como la app (por defecto, solo el título)
       --invitados 12,34              solo esos titulares (ids de guests)
 
     Sin --confirmar, "enviar" se comporta como "preparar": no manda nada.
@@ -60,10 +61,12 @@ const fechaAbsoluta = (iso) => {
     const d = new Date(iso);
     return `${d.getUTCDate()} ${MESES[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 };
-// {{1}} de invitation_retry: "Título - fecha", sin saltos de línea.
+// {{1}} de invitation_retry, sin saltos de línea. Por pedido de Alberto
+// (2026-12-14) aquí va solo el título; con --con-fecha queda "Título - fecha"
+// como en la app.
 const textoPlantilla = (data) => {
     const titulo = String(data?.cover?.title?.text?.value ?? '').trim();
-    const fecha = data?.cover?.date?.value ? fechaAbsoluta(data.cover.date.value) : '';
+    const fecha = args['con-fecha'] && data?.cover?.date?.value ? fechaAbsoluta(data.cover.date.value) : '';
     return [titulo, fecha].filter(Boolean).join(' - ').replace(/[\n\r\t]+/g, ' ').replace(/ {2,}/g, ' ');
 };
 const esVideo = (u) => typeof u === 'string' && /\/video\/|\.(mp4|mov|webm|m4v)(\?|#|$)/i.test(u);
