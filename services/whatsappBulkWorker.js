@@ -176,6 +176,17 @@ const processBatch = async (batchId) => {
 
       if (!item) break; // cola vacía → cerrar lote
 
+      // Se aparta el item antes de mandarlo: si otro proceso (un redeploy que
+      // retoma el lote, o el script de envíos desde Claude) ya lo tomó, aquí
+      // no se vuelve a mandar.
+      const { data: tomado } = await supabase
+        .from('invitation_send_batch_items')
+        .update({ status: 'sending' })
+        .eq('id', item.id)
+        .eq('status', 'queued')
+        .select('id');
+      if (!tomado?.length) continue;
+
       let sent = false;
       let errorDetail = null;
 
