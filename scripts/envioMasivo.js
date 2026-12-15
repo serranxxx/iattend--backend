@@ -105,6 +105,9 @@ const imagenEncabezado = async (inv) => {
     return { url, fuente };
 };
 
+// El nombre va codificado (dinorah&humberto → dinorah%26humberto): iattend.events
+// lo decodifica igual, y un "&" suelto en la ruta puede confundir al navegador
+// de WhatsApp. La app todavía lo manda sin codificar.
 const payloadInvitacion = (inv, invitado, imagen, idioma) => ({
     messaging_product: 'whatsapp',
     to: String(invitado.phone_number).replace(/^\+/, ''),
@@ -117,7 +120,7 @@ const payloadInvitacion = (inv, invitado, imagen, idioma) => ({
             { type: 'body', parameters: [{ type: 'text', text: textoPlantilla(inv.data) }] },
             {
                 type: 'button', sub_type: 'url', index: '0',
-                parameters: [{ type: 'text', text: `${inv.data?.generals?.event?.label}/${inv.name}?password=${invitado.password}${idioma && idioma !== 'es' ? `&lang=${idioma}` : ''}` }],
+                parameters: [{ type: 'text', text: `${inv.data?.generals?.event?.label}/${encodeURIComponent(inv.name)}?password=${invitado.password}${idioma && idioma !== 'es' ? `&lang=${idioma}` : ''}` }],
             },
         ],
     },
