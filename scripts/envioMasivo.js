@@ -29,6 +29,7 @@
       --plantilla invitation_retry   (la única de invitación que usa la app hoy)
       --idioma es|en|…               idioma con el que abre el link (?lang=)
       --solo-mx                      solo números +52, como el botón de la app
+      --solo-extranjeros             solo números que no son +52
       --con-fecha                    "Título - fecha" como la app (por defecto, solo el título)
       --invitados 12,34              solo esos titulares (ids de guests)
 
@@ -48,7 +49,9 @@ const { createWhatsappBulk } = require('../controllers/whatsapp');
 
 const GRAPH = 'https://graph.facebook.com/v22.0';
 const MAX_LOTE = 500; // tope de POST /api/whats/bulk
-const PLANTILLAS_DE_INVITACION = ['invitation_retry'];
+// invitation_retry (utility): {{1}} = título. invitation_v2 (marketing):
+// {{1}} = título y {{2}} = nombre del invitado. Mismo encabezado y botón.
+const PLANTILLAS_DE_INVITACION = ['invitation_retry', 'invitation_v2'];
 const DIR = process.env.ENVIOS_DIR || path.join(os.homedir(), 'Documents', 'iattend', 'envios-masivos');
 
 // ── Argumentos ──────────────────────────────────────────────────────────
@@ -108,16 +111,22 @@ const imagenEncabezado = async (inv) => {
 // El nombre va codificado (dinorah&humberto → dinorah%26humberto): iattend.events
 // lo decodifica igual, y un "&" suelto en la ruta puede confundir al navegador
 // de WhatsApp. La app todavía lo manda sin codificar.
-const payloadInvitacion = (inv, invitado, imagen, idioma) => ({
+const payloadInvitacion = (inv, invitado, imagen, idioma, plantilla = args.plantilla || 'invitation_retry') => ({
     messaging_product: 'whatsapp',
     to: String(invitado.phone_number).replace(/^\+/, ''),
     type: 'template',
     template: {
-        name: 'invitation_retry',
+        name: plantilla,
         language: { code: 'es_MX' },
         components: [
             { type: 'header', parameters: [{ type: 'image', image: { link: imagen } }] },
-            { type: 'body', parameters: [{ type: 'text', text: textoPlantilla(inv.data) }] },
+            {
+                type: 'body',
+                parameters: [
+                    { type: 'text', text: textoPlantilla(inv.data) },
+                    ...(plantilla === 'invitation_v2' ? [{ type: 'text', text: String(invitado.name || '').trim() }] : []),
+                ],
+            },
             {
                 type: 'button', sub_type: 'url', index: '0',
                 parameters: [{ type: 'text', text: `${inv.data?.generals?.event?.label}/${encodeURIComponent(inv.name)}?password=${invitado.password}${idioma && idioma !== 'es' ? `&lang=${idioma}` : ''}` }],
@@ -144,7 +153,7 @@ const guardar = (nombre, contenido) => {
     fs.writeFileSync(archivo, typeof contenido === 'string' ? contenido : JSON.stringify(contenido, null, 2));
     return archivo;
 };
-const sello = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+const sello = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
 const csv = (filas) => filas.map((f) => f.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
 
 // ── Plantillas ──────────────────────────────────────────────────────────
@@ -215,9 +224,21 @@ async function preparar() {
         if (!tel || tel.replace(/\D/g, '').length < 8) fuera.push({ ...g, motivo: 'sin teléfono' });
         else if (!tel.startsWith('+')) fuera.push({ ...g, motivo: 'teléfono sin lada' });
         else if (args['solo-mx'] && !tel.startsWith('+52')) fuera.push({ ...g, motivo: 'no es +52 (--solo-mx)' });
+        else if (args['solo-extranjeros'] && tel.startsWith('+52')) fuera.push({ ...g, motivo: 'es +52 (--solo-extranjeros)' });
         else if (!g.password) fuera.push({ ...g, motivo: 'sin contraseña de invitado' });
         else elegibles.push(g);
     }
+
+    // Mismo teléfono en dos titulares: solo sale el primero (si no, esa
+    // persona recibe dos mensajes y se cobran dos créditos).
+    const vistos = new Map();
+    const unicos = [];
+    for (const g of elegibles) {
+        const clave = String(g.phone_number).replace(/\D/g, '');
+        if (vistos.has(clave)) fuera.push({ ...g, motivo: `mismo teléfono que ${vistos.get(clave).name} (#${vistos.get(clave).id})` });
+        else { vistos.set(clave, g); unicos.push(g); }
+    }
+    elegibles.length = 0; elegibles.push(...unicos);
 
     const { count: acompanantes } = await supabase
         .from('guests').select('id', { count: 'exact', head: true })
