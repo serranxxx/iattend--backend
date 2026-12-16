@@ -170,6 +170,7 @@ function credencialesApple() {
  * @param {string} [data.groupingIdentifier]  Agrupa los pases del mismo evento.
  * @param {string} [data.eventStartDate]      ISO, para semantics.
  * @param {string} [data.eventEndDate]        ISO (hora de fin), para semantics.
+ * @param {string} [data.eventTimeZone]       Zona IANA del evento: la hora se ve igual en cualquier iPhone.
  * @param {{name?: string, latitude?: number, longitude?: number, region?: string}} [data.venue]
  * @param {string|number} [data.asiento]     Columna de la derecha ("Seat"/"Asiento"; la etiqueta la pone Apple).
  * @param {string} [data.textoPie]           Renglón de abajo (semantics.venueName); sin él, el lugar.
@@ -178,7 +179,7 @@ function credencialesApple() {
  */
 async function generateWalletPass({
     guestId, guestName, eventName, eventDate, eventTime, tableNumber, coverImageUrl, primaryColor, accentColor, auxFields,
-    serialNumber, authenticationToken, webServiceURL, backFields, relevantDates, locations, expirationDate, groupingIdentifier, eventStartDate, eventEndDate, venue,
+    serialNumber, authenticationToken, webServiceURL, backFields, relevantDates, locations, expirationDate, groupingIdentifier, eventStartDate, eventEndDate, eventTimeZone, venue,
     asiento, textoPie, infoAdicional,
 }) {
     const { p12Buffer, wwdrBuffer, passphrase } = credencialesApple();
@@ -231,6 +232,10 @@ async function generateWalletPass({
             ...(textoPie ? {} : { attendeeName: guestName }),
             silenceRequested: false,
             ...(eventStartDate ? { eventStartDate } : {}),
+            // Hora absoluta: con solo eventStartDate cada iPhone la convierte a
+            // su zona (12:00 en Mazatlán salía 1:00 en CDMX). iOS 18+ usa
+            // eventStartDateInfo y la pinta en la zona del evento.
+            ...(eventStartDate && eventTimeZone ? { eventStartDateInfo: { date: eventStartDate, timeZone: eventTimeZone } } : {}),
             ...(eventEndDate ? { eventEndDate } : {}),
             // Renglón de abajo del diseño nuevo.
             ...(textoPie || venue?.name ? { venueName: String(textoPie || venue.name) } : {}),
