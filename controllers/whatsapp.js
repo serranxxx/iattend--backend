@@ -3,6 +3,7 @@ const axios = require('axios');
 const supabase = require('../config/supabase');
 const { processBatch } = require('../services/whatsappBulkWorker');
 const { cobrarWhatsapp, devolverWhatsapp, telefonoDelInvitado, esReintentoGratis, responderSinCreditos, SinCreditosError } = require('../helpers/creditosWhatsapp');
+const { conPlantillaUtility } = require('../helpers/plantillaUtility');
 
 // Envío individual (invitación o recordatorio): teléfono de la base, cobra 1
 // crédito antes de mandar y lo devuelve si Meta rechaza el envío. Con
@@ -73,7 +74,7 @@ const sendWhatsappTemplate = async (req, res = express.response) => {
 
     let data;
     try {
-      ({ data } = await axios.post(url, payload, {
+      ({ data } = await axios.post(url, conPlantillaUtility(payload, telefono), {
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json"
@@ -361,7 +362,7 @@ const createWhatsappBulk = async (req, res = express.response) => {
           guest_id: i.guestId,
           guest_name: i.guestName || null,
           guest_phone: telefono,
-          payload: { ...i.payload, to: telefono },
+          payload: conPlantillaUtility({ ...i.payload, to: telefono }, telefono),
           status: 'queued'
         };
       }));
