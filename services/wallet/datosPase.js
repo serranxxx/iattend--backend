@@ -93,13 +93,17 @@ function hora24(texto) {
 // lista en vite reglasMomentosPase.js → ZONAS_PASE).
 const ZONAS_PDF = ['America/Mexico_City', 'America/Mazatlan', 'America/Hermosillo', 'America/Tijuana', 'America/Cancun'];
 
+// Zona horaria de una invitación: la del estado de su dirección o `zonaForzada`.
+const zonaInvitacion = (momentos, zonaForzada = null) => {
+    const conDireccion = momentos.find((m) => m.address?.state || m.address?.estado);
+    return zonaForzada || zonaDe({ address: { state: conDireccion?.address?.state ?? conDireccion?.address?.estado } });
+};
+
 // Inicio de una invitación: la fecha de la portada suele venir sin hora
 // (medianoche); en ese caso se toma la hora del primer momento del
-// itinerario, en la zona del estado de su dirección o `zonaForzada` (la que
+// itinerario, en `zona` (zonaInvitacion: la del estado o la que
 // eligió el organizador de una invitación en PDF: sus momentos no tienen estado).
-function inicioInvitacion(fechaValor, momentos, zonaForzada = null) {
-    const conDireccion = momentos.find((m) => m.address?.state || m.address?.estado);
-    const zona = zonaForzada || zonaDe({ address: { state: conDireccion?.address?.state ?? conDireccion?.address?.estado } });
+function inicioInvitacion(fechaValor, momentos, zona) {
     // "2027-03-20T00:00:00" (sin Z ni desfase) es hora de pared: antes se leía
     // como UTC y en México caía el día anterior (Wallet enseñaba 19 MAR).
     // Lo mismo con "…T00:00:00.000Z": la página (events `eventDateYMD`) toma
@@ -216,7 +220,8 @@ function etiquetaDeLugar(l) {
 }
 
 // cada fecha (side event / Pop con `body.ends`), o null.
-async function completar(base, { fila, eventoFecha, lugares, itinerario, linkInvitacion, grupo, fechas, fines }) {
+// `zona`: la del evento; Wallet pinta la hora en ella y no en la del iPhone.
+async function completar(base, { fila, eventoFecha, zona, lugares, itinerario, linkInvitacion, grupo, fechas, fines }) {
     const conServicio = Boolean(URL_SERVICIO && fila);
 
     const backFields = [];
@@ -291,7 +296,7 @@ async function completar(base, { fila, eventoFecha, lugares, itinerario, linkInv
         })),
         // Dos días después del evento sale como vencido.
         ...(ultimo ? { expirationDate: new Date(ultimo + 48 * HORA).toISOString() } : {}),
-        ...(eventoFecha ? { eventStartDate: eventoFecha } : {}),
+        ...(eventoFecha ? { eventStartDate: eventoFecha, eventTimeZone: zona } : {}),
         ...(finEvento ? { eventEndDate: finEvento } : {}),
         ...(principal && !venueSinCoordenadas ? { venue: { name: nombreCorto(principal.maps?.nombre) || principal.nombre || principal.direccion, latitude: principal.maps?.lat, longitude: principal.maps?.lng, region: principal.region || undefined } } : {}),
     };
@@ -328,7 +333,8 @@ async function datosPaseInvitacion(invitationId, guestId) {
         : (d.itinerary?.active === false ? [] : (d.itinerary?.object ?? []));
     // PDF: la zona que eligió el organizador (vite → Pase digital → Zona horaria).
     const zonaPdf = d.formato === 'pdf' && ZONAS_PDF.includes(d.wallet?.zona) ? d.wallet.zona : null;
-    const eventoFecha = inicioInvitacion(fechaValor, momentos, zonaPdf);
+    const zona = zonaInvitacion(momentos, zonaPdf);
+    const eventoFecha = inicioInvitacion(fechaValor, momentos, zona);
     const fila = await asegurarPase({ kind: 'invitacion', invitationId, guestId: guest.id, eventoFecha });
 
     const vistos = new Set();
@@ -374,7 +380,7 @@ async function datosPaseInvitacion(invitationId, guestId) {
         }),
     };
     const linkInvitacion = inv.label && inv.name ? `${URL_EVENTOS}/${encodeURIComponent(inv.label)}/${encodeURIComponent(inv.name)}` : null;
-    const datos = await completar(base, { fila, eventoFecha, lugares, itinerario, linkInvitacion, grupo: `inv-${invitationId}` });
+    const datos = await completar(base, { fila, eventoFecha, zona, lugares, itinerario, linkInvitacion, grupo: `inv-${invitationId}` });
     return { datos, fila };
 }
 
@@ -447,7 +453,7 @@ async function datosPaseSide(eventId, guestId) {
         }),
     };
     const datos = await completar(base, {
-        fila, eventoFecha, fechas, fines, lugares, itinerario,
+        fila, eventoFecha, zona, fechas, fines, lugares, itinerario,
         // Código público del evento (no el número): side_events.public_code.
         linkInvitacion: `${URL_EVENTOS}/side-event/${evento.public_code || evento.id}`,
         grupo: `side-${evento.id}`,
