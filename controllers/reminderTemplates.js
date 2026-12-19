@@ -20,8 +20,10 @@ const URL_HTTPS = /^https:\/\/\S+$/i;
 const SLUG = /^[a-z0-9_-]+$/;
 const MAX_LOTE = 500;
 const MAX_PARAM = 1000;
-// Mismo criterio que la app: solo números de México reciben WhatsApp.
-const TELEFONO_MX = /^\+52\d+/;
+// Mismo criterio que la app (puedeRecibirWhatsapp en entregaWhatsapp.js):
+// cualquier país, con "+" y lada.
+const TELEFONO_CON_LADA = /^\+[1-9]\d{7,14}$/;
+const telefonoValido = (tel) => TELEFONO_CON_LADA.test(String(tel ?? '').replace(/[\s().-]/g, ''));
 // Ventana para no mandar el mismo recordatorio dos veces al mismo invitado.
 const VENTANA_REPETIDO_MS = 20 * 60 * 60 * 1000;
 
@@ -247,7 +249,7 @@ const armarPayload = (plantilla, telefono, bodyParams, buttonParam, headerImage)
 // side_event_id (sin invitation_id) y el worker escribe los contadores en
 // side_events_guests y reembolsa en side_events.credits.
 //
-// Solo titulares (companion_id vacío) de esa invitación con número de México.
+// Solo titulares (companion_id vacío) de esa invitación con teléfono y lada.
 // El teléfono y el nombre salen de la base, no del cliente. Se descartan los
 // que ya recibieron este mismo recordatorio en las últimas 20 h. Igual que el
 // envío masivo de invitaciones: cobra los créditos de los aceptados antes de
@@ -306,7 +308,7 @@ const crearLoteRecordatorio = async (req, res = response) => {
 
         const validos = new Map(
             (invitados || [])
-                .filter(g => (g.companion_id === null || g.companion_id === undefined || g.companion_id === '') && TELEFONO_MX.test(g.phone_number || ''))
+                .filter(g => (g.companion_id === null || g.companion_id === undefined || g.companion_id === '') && telefonoValido(g.phone_number))
                 .map(g => [Number(g.id), g])
         );
 
@@ -327,7 +329,7 @@ const crearLoteRecordatorio = async (req, res = response) => {
             const invitado = validos.get(guestId);
             if (!invitado || yaRecibieron.has(guestId) || vistos.has(guestId)) continue;
             vistos.add(guestId);
-            const telefono = invitado.phone_number.replace(/^\+/, '');
+            const telefono = invitado.phone_number.replace(/\D/g, '');
             aceptados.push({
                 guest_id: guestId,
                 guest_name: invitado.name || null,
