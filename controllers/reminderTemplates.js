@@ -10,7 +10,7 @@ const { cobrarWhatsapp, devolverWhatsapp, responderSinCreditos, SinCreditosError
 // Fuentes que puede tomar cada {{n}}. Los valores los resuelve la app por
 // invitado (reminderVariables.js en iattend-vite); aquí solo se valida que
 // la plantilla use fuentes conocidas. Si agregas una, agrégala en los dos.
-const VARIABLES = ['guest_name', 'event_title', 'event_date', 'rsvp_deadline', 'invitation_path', 'link_image'];
+const VARIABLES = ['guest_name', 'event_title', 'event_date', 'rsvp_deadline', 'invitation_path', 'link_image', 'table_number', 'dinner_time'];
 
 const SEGMENTOS = ['todos', 'esperando', 'leyeron', 'confirmados', 'sinMesa'];
 const CAMPOS_REGLA = ['state', 'tag', 'side', 'tier', 'table', 'read'];
