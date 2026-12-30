@@ -23,6 +23,66 @@ async function createCheckoutQueue(userId, userEmail, data) {
 }
 
 /**
+ * El evento free (Save the Date) que se le crea a toda cuenta nueva, si nunca
+ * se usó: sin nombre (= sin link, nunca se compartió), sin invitados y sin
+ * Save the Date guardado. Al comprar un plan en línea se convierte ese evento
+ * en lugar de crear otro: si no, el cliente ve dos tarjetas y abre la free.
+ */
+async function eventoFreeSinUsar(userId) {
+  if (!userId) return null;
+  const { data: libres, error } = await supabase
+    .from("invitations")
+    .select("id")
+    .eq("user_id", userId)
+    .eq("plan", "free")
+    .is("name", null)
+    .order("created_at", { ascending: true });
+  if (error || !libres?.length) return null;
+
+  for (const { id } of libres) {
+    const [{ count: invitados }, { count: std }] = await Promise.all([
+      supabase.from("guests").select("id", { count: "exact", head: true }).eq("invitation_id", id),
+      supabase.from("save_the_dates").select("id", { count: "exact", head: true }).eq("invitation_id", id),
+    ]);
+    if (!invitados && !std) return id;
+  }
+  return null;
+}
+
+/**
+ * Guarda la invitación comprada: convierte el evento free sin usar de la
+ * cuenta (mismo id) o, si no hay, inserta una nueva. Devuelve el id.
+ */
+async function guardarInvitacionComprada(payload) {
+  if (payload.plan !== "free") {
+    const freeId = await eventoFreeSinUsar(payload.user_id);
+    if (freeId) {
+      const { user_id, ...cambios } = payload;
+      const { data: convertida, error } = await supabase
+        .from("invitations")
+        .update(cambios)
+        .eq("id", freeId)
+        .eq("plan", "free")
+        .select("id")
+        .maybeSingle();
+      if (!error && convertida) return convertida.id;
+      if (error) console.error("Error convirtiendo el evento free:", error);
+    }
+  }
+
+  const { data, error } = await supabase
+    .from("invitations")
+    .insert(payload)
+    .select("id")
+    .single();
+  if (error) {
+    console.error("Error creando invitación:", error);
+    return null;
+  }
+  return data?.id ?? null;
+}
+
+/**
  * Crea la invitación final a partir del queue (se llama desde el webhook)
  */
 async function createInvitationFromQueue(queueId, planName) {
@@ -64,19 +124,11 @@ async function createInvitationFromQueue(queueId, planName) {
     data: data || {},
   };
 
-  const { data: creada, error: insertError } = await supabase
-    .from("invitations")
-    .insert(payload)
-    .select("id")
-    .single();
-
-  if (insertError) {
-    console.error("Error creando invitación desde queue:", insertError);
-    return null;
-  }
+  const creadaId = await guardarInvitacionComprada(payload);
+  if (!creadaId) return null;
 
   await supabase.from("checkout_queue").delete().eq("id", queueId);
-  return creada?.id ?? null;
+  return creadaId;
 }
 
 /**
@@ -385,19 +437,9 @@ async function createInvitationWithPlan(userId, planName, metadata = {}) {
   };
 
   // Devuelve el id: el flujo del Save the Date gratis necesita saber a qué
-  // invitación asociar la pieza recién creada.
-  const { data, error } = await supabase
-    .from("invitations")
-    .insert(payload)
-    .select("id")
-    .single();
-
-  if (error) {
-    console.error("Error creando invitación con plan:", error);
-    return null;
-  }
-
-  return data?.id ?? null;
+  // invitación asociar la pieza recién creada. Un plan pagado convierte el
+  // evento free sin usar de la cuenta en vez de crear otro.
+  return guardarInvitacionComprada(payload);
 }
 
 /**
